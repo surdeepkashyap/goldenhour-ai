@@ -2,7 +2,7 @@ import { bindings, defineConfig, defineWorker } from "cf/config";
 
 export default defineConfig({
   worker: defineWorker({
-    name: "goldenhour-ai",
+    name: "golden",
     entrypoint: "vinext/server/fetch-handler",
     compatibilityDate: "2026-12-14",
     observability: {

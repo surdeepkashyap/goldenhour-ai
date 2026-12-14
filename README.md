@@ -81,7 +81,7 @@ npm run deploy:vinext
 # or: npx cf deploy
 
 # 3. (Optional) Add GEMINI_API_KEY secret to the deployed Worker
-npx wrangler secret put GEMINI_API_KEY --name goldenhour-ai
+npx wrangler secret put GEMINI_API_KEY --name golden
 ```
 
 ### Option B: Instant 60-Minute Public Preview (No Login Required First)

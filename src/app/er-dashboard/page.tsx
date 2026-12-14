@@ -2,13 +2,13 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { TopNav } from "@/components/TopNav";
 import { ErDashboard } from "@/components/ErDashboard";
-import { getAiMode, getServerTimestampMs } from "@/lib/ai-parser";
-import { listHandovers } from "@/lib/handover-store";
+import { getAiModeAsync, getServerTimestampMs } from "@/lib/ai-parser";
+import { listHandoversAsync } from "@/lib/handover-store";
 
 async function ErDashboardContent() {
   await connection();
-  const aiMode = getAiMode();
-  const initialHandovers = listHandovers();
+  const aiMode = await getAiModeAsync();
+  const initialHandovers = await listHandoversAsync();
   const initialTimestampMs = getServerTimestampMs();
 
   return (

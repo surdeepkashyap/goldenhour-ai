@@ -1,13 +1,13 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { SplitDemoShell } from "@/components/SplitDemoShell";
-import { getAiMode, getServerTimestampMs } from "@/lib/ai-parser";
-import { listHandovers } from "@/lib/handover-store";
+import { getAiModeAsync, getServerTimestampMs } from "@/lib/ai-parser";
+import { listHandoversAsync } from "@/lib/handover-store";
 
 async function DemoContent() {
   await connection();
-  const aiMode = getAiMode();
-  const initialHandovers = listHandovers();
+  const aiMode = await getAiModeAsync();
+  const initialHandovers = await listHandoversAsync();
   const initialTimestampMs = getServerTimestampMs();
 
   return (

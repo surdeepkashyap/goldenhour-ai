@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import {
-  getHandoverById,
-  updateHandover,
+  getHandoverByIdAsync,
+  updateHandoverAsync,
   type UpdateHandoverPatch,
 } from "@/lib/handover-store";
 
@@ -10,7 +10,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const handover = getHandoverById(id);
+  const handover = await getHandoverByIdAsync(id);
   if (!handover) {
     return NextResponse.json({ error: "Handover not found." }, { status: 404 });
   }
@@ -24,7 +24,7 @@ export async function PATCH(
   try {
     const { id } = await params;
     const patch = (await request.json()) as UpdateHandoverPatch;
-    const updated = updateHandover(id, patch);
+    const updated = await updateHandoverAsync(id, patch);
 
     if (!updated) {
       return NextResponse.json({ error: "Handover not found." }, { status: 404 });

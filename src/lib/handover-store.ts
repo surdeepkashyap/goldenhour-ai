@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { getCloudflareEnv, type KVNamespaceLike } from "./cf-env";
 import { evaluateMedicationHazards } from "./medications";
 import { CLINICAL_PROTOCOLS } from "./protocols";
 import type {
@@ -306,4 +307,166 @@ export function subscribeToHandoverEvents(
   return () => {
     emitter.off("handover", listener);
   };
+}
+
+const KV_HANDOVERS_KEY = "goldenhour:handovers";
+
+async function resolveKv(
+  kvOverride?: KVNamespaceLike
+): Promise<KVNamespaceLike | null> {
+  if (kvOverride) return kvOverride;
+  const env = await getCloudflareEnv();
+  return env?.HANDOVERS_KV ?? null;
+}
+
+async function readFromKv(kv: KVNamespaceLike): Promise<HandoverRecord[]> {
+  try {
+    const raw = await kv.get(KV_HANDOVERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as HandoverRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeToKv(
+  kv: KVNamespaceLike,
+  records: HandoverRecord[]
+): Promise<void> {
+  await kv.put(KV_HANDOVERS_KEY, JSON.stringify(records));
+}
+
+export async function listHandoversAsync(
+  kvOverride?: KVNamespaceLike
+): Promise<HandoverRecord[]> {
+  const kv = await resolveKv(kvOverride);
+  if (!kv) return listHandovers();
+  const records = await readFromKv(kv);
+  return [...records].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+export async function getHandoverByIdAsync(
+  id: string,
+  kvOverride?: KVNamespaceLike
+): Promise<HandoverRecord | null> {
+  const kv = await resolveKv(kvOverride);
+  if (!kv) return getHandoverById(id);
+  const records = await readFromKv(kv);
+  return records.find((r) => r.id === id) ?? null;
+}
+
+export async function createHandoverAsync(
+  input: CreateHandoverInput,
+  kvOverride?: KVNamespaceLike
+): Promise<HandoverRecord> {
+  const kv = await resolveKv(kvOverride);
+  if (!kv) return createHandover(input);
+
+  const protocol = CLINICAL_PROTOCOLS[input.category];
+  const now = new Date().toISOString();
+  const hazards = evaluateMedicationHazards(input.category, input.medications);
+
+  const record: HandoverRecord = {
+    id: input.id || `gh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: now,
+    updatedAt: now,
+    status: "transmitted",
+    category: input.category,
+    categoryLabel: protocol.label,
+    onsetTimestamp: input.onsetTimestamp,
+    goldenWindowMinutes: protocol.goldenWindowMinutes,
+    patientSummary: input.patientSummary,
+    incidentTranscript: input.incidentTranscript,
+    fastCheck: input.fastCheck,
+    completedActions: input.completedActions,
+    doNotDoWarnings: protocol.doNotDo,
+    medications: input.medications,
+    hazards,
+    selectedHospitalId: input.selectedHospitalId,
+    selectedHospitalName: input.selectedHospitalName,
+    selectedHospitalEtaMinutes: input.selectedHospitalEtaMinutes,
+    bypassedHospitalSummary: input.bypassedHospitalSummary ?? null,
+    atmist: buildAtmistBrief({
+      category: input.category,
+      onsetTimestamp: input.onsetTimestamp,
+      patientSummary: input.patientSummary,
+      symptoms: input.symptoms,
+      fastCheck: input.fastCheck,
+      completedActions: input.completedActions,
+      medications: input.medications,
+      consciousness: input.consciousness,
+      breathing: input.breathing,
+    }),
+  };
+
+  const existing = (await readFromKv(kv)).filter((r) => r.id !== record.id);
+  const updated = [record, ...existing].slice(0, 40);
+  await writeToKv(kv, updated);
+
+  getGlobalState().emitter.emit("handover", {
+    type: "handover_created",
+    handover: record,
+    timestamp: now,
+  } satisfies HandoverEvent);
+
+  return record;
+}
+
+export async function updateHandoverAsync(
+  id: string,
+  patch: UpdateHandoverPatch,
+  kvOverride?: KVNamespaceLike
+): Promise<HandoverRecord | null> {
+  const kv = await resolveKv(kvOverride);
+  if (!kv) return updateHandover(id, patch);
+
+  const records = await readFromKv(kv);
+  const idx = records.findIndex((r) => r.id === id);
+  if (idx === -1) return null;
+
+  const prev = records[idx];
+  const now = new Date().toISOString();
+  const nextMeds = patch.medications ?? prev.medications;
+  const nextActions = patch.completedActions ?? prev.completedActions;
+  const nextHazards = patch.medications
+    ? evaluateMedicationHazards(prev.category, nextMeds)
+    : prev.hazards;
+
+  const updatedRecord: HandoverRecord = {
+    ...prev,
+    ...patch,
+    medications: nextMeds,
+    completedActions: nextActions,
+    hazards: nextHazards,
+    updatedAt: now,
+    erUpdatedAt:
+      patch.status ||
+      patch.erAssignedBay ||
+      patch.erSpecialistTeamAlerted ||
+      patch.erAckBy
+        ? now
+        : prev.erUpdatedAt,
+    atmist: {
+      ...prev.atmist,
+      treatmentCompleted:
+        nextActions.length > 0
+          ? nextActions.map((a) => a.title)
+          : prev.atmist.treatmentCompleted,
+    },
+  };
+
+  const nextRecords = [...records];
+  nextRecords[idx] = updatedRecord;
+  await writeToKv(kv, nextRecords);
+
+  getGlobalState().emitter.emit("handover", {
+    type: "handover_updated",
+    handover: updatedRecord,
+    timestamp: now,
+  } satisfies HandoverEvent);
+
+  return updatedRecord;
 }

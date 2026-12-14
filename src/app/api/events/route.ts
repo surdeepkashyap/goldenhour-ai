@@ -1,5 +1,5 @@
 import {
-  listHandovers,
+  listHandoversAsync,
   subscribeToHandoverEvents,
   type HandoverEvent,
 } from "@/lib/handover-store";
@@ -20,9 +20,11 @@ export async function GET(request: Request) {
       };
 
       // Send immediate snapshot on connect
-      send("snapshot", {
-        handovers: listHandovers(),
-        timestamp: new Date().toISOString(),
+      void listHandoversAsync().then((handovers) => {
+        send("snapshot", {
+          handovers,
+          timestamp: new Date().toISOString(),
+        });
       });
 
       const unsubscribe = subscribeToHandoverEvents((evt: HandoverEvent) => {

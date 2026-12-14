@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
 import {
-  createHandover,
-  listHandovers,
+  createHandoverAsync,
+  listHandoversAsync,
   type CreateHandoverInput,
 } from "@/lib/handover-store";
 import { CLINICAL_PROTOCOLS } from "@/lib/protocols";
 
 export async function GET() {
   return NextResponse.json({
-    handovers: listHandovers(),
+    handovers: await listHandoversAsync(),
   });
 }
 
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const handover = createHandover({
+    const handover = await createHandoverAsync({
       id: body.id,
       category: body.category,
       onsetTimestamp: body.onsetTimestamp || new Date().toISOString(),

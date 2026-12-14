@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { extractTriageFacts } from "@/lib/ai-parser";
-import { listHandovers } from "@/lib/handover-store";
+import { listHandoversAsync } from "@/lib/handover-store";
 import {
   evaluateMedicationHazards,
   matchMedicationsFromText,
@@ -50,7 +50,7 @@ export async function POST(request: Request) {
       detectedMedications: detectedMeds,
       hazards,
       aiMode: extraction.aiMode,
-      activeHandovers: listHandovers().length,
+      activeHandovers: (await listHandoversAsync()).length,
     });
   } catch {
     return NextResponse.json(

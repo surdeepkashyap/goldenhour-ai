@@ -64,3 +64,28 @@ flowchart LR
    npm test
    npm run build
    ```
+
+---
+
+## Deploying to Cloudflare Workers (Recommended Hosting)
+
+GoldenHour is configured for **Cloudflare Workers** via **vinext** (`vite.config.ts` + `cloudflare.config.ts`) with a **Cloudflare KV** namespace binding (`HANDOVERS_KV`) so Bystander and ER Console handovers persist across edge isolates, plus a cross-isolate sync fallback alongside SSE.
+
+### Option A: Deploy to Your Cloudflare Account
+```bash
+# 1. Sign in to Cloudflare CLI
+npx cf auth login
+
+# 2. Build & deploy to Cloudflare Workers (auto-provisions HANDOVERS_KV)
+npm run deploy:vinext
+# or: npx cf deploy
+
+# 3. (Optional) Add GEMINI_API_KEY secret to the deployed Worker
+npx wrangler secret put GEMINI_API_KEY --name goldenhour-ai
+```
+
+### Option B: Instant 60-Minute Public Preview (No Login Required First)
+```bash
+npx cf deploy --temporary-account
+```
+This deploys immediately to a live public `*.workers.dev` URL and prints a claim link you can open to save it permanently to your Cloudflare account.

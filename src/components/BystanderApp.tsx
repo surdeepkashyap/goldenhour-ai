@@ -266,15 +266,16 @@ export function BystanderApp({
     []
   );
 
-  // Listen to SSE updates so ER acknowledgement & bay assignment push back live
+  // Listen to SSE updates + lightweight cross-isolate KV sync fallback
   useEffect(() => {
     if (!activeHandover?.id) return;
+    const handoverId = activeHandover.id;
 
     const es = new EventSource("/api/events");
     const handleUpdate = (event: MessageEvent) => {
       try {
         const payload = JSON.parse(event.data) as { handover?: HandoverRecord };
-        if (payload.handover && payload.handover.id === activeHandover.id) {
+        if (payload.handover && payload.handover.id === handoverId) {
           setActiveHandover(payload.handover);
         }
       } catch {
@@ -283,7 +284,30 @@ export function BystanderApp({
     };
 
     es.addEventListener("handover_updated", handleUpdate);
+
+    const pollTimer = setInterval(() => {
+      void (async () => {
+        try {
+          const res = await fetch(`/api/handover/${handoverId}`, {
+            cache: "no-store",
+          });
+          if (!res.ok) return;
+          const data = (await res.json()) as { handover?: HandoverRecord };
+          if (data.handover) {
+            setActiveHandover((prev) =>
+              !prev || prev.updatedAt !== data.handover!.updatedAt
+                ? data.handover!
+                : prev
+            );
+          }
+        } catch {
+          // ignore transient poll error
+        }
+      })();
+    }, 2000);
+
     return () => {
+      clearInterval(pollTimer);
       es.removeEventListener("handover_updated", handleUpdate);
       es.close();
     };

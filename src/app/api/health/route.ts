@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
-import { getAiMode } from "@/lib/ai-parser";
-import { listHandovers } from "@/lib/handover-store";
+import { getAiModeAsync } from "@/lib/ai-parser";
+import { listHandoversAsync } from "@/lib/handover-store";
 import { HOSPITAL_REGISTRY } from "@/lib/hospitals";
 
 export async function GET() {
-  const aiMode = getAiMode();
-  const handovers = listHandovers();
+  const aiMode = await getAiModeAsync();
+  const handovers = await listHandoversAsync();
 
   return NextResponse.json({
     status: "ok",

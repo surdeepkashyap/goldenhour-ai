@@ -1,3 +1,4 @@
+import { getGeminiApiKeyAsync } from "./cf-env";
 import {
   KNOWN_MEDICATIONS,
   SAMPLE_MEDICATION_CARDS,
@@ -29,6 +30,11 @@ export function getAiMode(): AIMode {
   return process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0
     ? "gemini"
     : "offline";
+}
+
+export async function getAiModeAsync(): Promise<AIMode> {
+  const key = await getGeminiApiKeyAsync();
+  return key ? "gemini" : "offline";
 }
 
 export function getServerTimestampMs(): number {
@@ -188,7 +194,7 @@ export async function extractTriageFacts(params: {
 }): Promise<TriageExtraction> {
   const { text, preferredCategory } = params;
   const offlineFallback = extractTriageFactsOffline(text, preferredCategory);
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = await getGeminiApiKeyAsync();
 
   if (!apiKey || !text.trim()) {
     return offlineFallback;
@@ -304,7 +310,7 @@ export async function parseMedicationPhotoOrSample(params: {
       return {
         medications: sample.detectedItems,
         extractedRawText: sample.rawTextHint,
-        aiMode: getAiMode(),
+        aiMode: await getAiModeAsync(),
       };
     }
   }
@@ -313,7 +319,7 @@ export async function parseMedicationPhotoOrSample(params: {
     ? matchMedicationsFromText(textHint, "scan")
     : [];
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = await getGeminiApiKeyAsync();
   if (!apiKey || !imageBase64) {
     return {
       medications: offlineMatches,

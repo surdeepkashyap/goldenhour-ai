@@ -5,9 +5,12 @@ import { describe, expect, it } from "vitest";
 import { extractTriageFactsOffline } from "../ai-parser";
 import {
   createHandover,
+  createHandoverAsync,
   getHandoverById,
   listHandovers,
+  listHandoversAsync,
   updateHandover,
+  updateHandoverAsync,
 } from "../handover-store";
 import {
   evaluateMedicationHazards,
@@ -223,5 +226,47 @@ describe("4. Handover State Transitions & Persistence", () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it("persists and updates handovers via Cloudflare KV binding", async () => {
+    const store = new Map<string, string>();
+    const mockKv = {
+      async get(key: string) {
+        return store.get(key) ?? null;
+      },
+      async put(key: string, value: string) {
+        store.set(key, value);
+      },
+    };
+
+    const meds = matchMedicationsFromText("Apixaban 5mg");
+    const created = await createHandoverAsync(
+      {
+        id: "gh-kv-1",
+        category: "stroke",
+        onsetTimestamp: new Date(Date.now() - 15 * 60000).toISOString(),
+        patientSummary: "70M",
+        incidentTranscript: "Slurred speech",
+        completedActions: [],
+        medications: meds,
+        selectedHospitalId: "hosp-st-jude-stroke",
+        selectedHospitalName: "St. Jude Stroke Center",
+        selectedHospitalEtaMinutes: 7,
+      },
+      mockKv
+    );
+
+    expect(created.id).toBe("gh-kv-1");
+    expect((await listHandoversAsync(mockKv)).length).toBe(1);
+
+    const updated = await updateHandoverAsync(
+      "gh-kv-1",
+      {
+        status: "bay_assigned",
+        erAssignedBay: "Stroke CT Bay 2",
+      },
+      mockKv
+    );
+    expect(updated?.erAssignedBay).toBe("Stroke CT Bay 2");
   });
 });

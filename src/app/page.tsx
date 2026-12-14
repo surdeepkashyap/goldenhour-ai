@@ -2,11 +2,11 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { TopNav } from "@/components/TopNav";
 import { BystanderApp } from "@/components/BystanderApp";
-import { getAiMode, getServerTimestampMs } from "@/lib/ai-parser";
+import { getAiModeAsync, getServerTimestampMs } from "@/lib/ai-parser";
 
 async function BystanderContent() {
   await connection();
-  const aiMode = getAiMode();
+  const aiMode = await getAiModeAsync();
   const initialTimestampMs = getServerTimestampMs();
 
   return (

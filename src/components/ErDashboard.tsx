@@ -162,7 +162,38 @@ export function ErDashboard({
     es.addEventListener("handover_created", onCreated);
     es.addEventListener("handover_updated", onUpdated);
 
+    // Lightweight cross-isolate KV sync fallback for Cloudflare Workers edge deployment
+    const pollTimer = setInterval(() => {
+      void (async () => {
+        try {
+          const res = await fetch("/api/handover", { cache: "no-store" });
+          if (!res.ok) return;
+          const data = (await res.json()) as { handovers?: HandoverRecord[] };
+          if (!Array.isArray(data.handovers)) return;
+          const incomingList = data.handovers;
+          setHandovers((prev) => {
+            if (incomingList.length > 0 && !prev.some((p) => p.id === incomingList[0].id)) {
+              const newest = incomingList[0];
+              setSelectedId(newest.id);
+              const proto = CLINICAL_PROTOCOLS[newest.category];
+              setBayChoice(newest.erAssignedBay || proto.defaultBayPrefix);
+              setTeamChoice(
+                newest.erSpecialistTeamAlerted || proto.recommendedSpecialistTeam
+              );
+              if (chimeRef.current) playErAlertChime();
+            }
+            const prevSig = prev.map((h) => `${h.id}:${h.updatedAt}`).join("|");
+            const nextSig = incomingList.map((h) => `${h.id}:${h.updatedAt}`).join("|");
+            return prevSig === nextSig ? prev : incomingList;
+          });
+        } catch {
+          // ignore transient poll error
+        }
+      })();
+    }, 2000);
+
     return () => {
+      clearInterval(pollTimer);
       es.removeEventListener("snapshot", onSnapshot);
       es.removeEventListener("handover_created", onCreated);
       es.removeEventListener("handover_updated", onUpdated);

@@ -50,9 +50,9 @@ export function routeHospitalsForEmergency(params: {
 }): RoutingResult {
   const {
     category,
-    lat = 37.7755,
-    lng = -122.4235,
-    locationLabel = "Oakridge Residential District (Demo Preset)",
+    lat = 12.9716,
+    lng = 77.5946,
+    locationLabel = "Central Bengaluru Demo Sector (Simulated)",
     locationSource = "preset_demo",
     hospitals = HOSPITAL_REGISTRY,
     referenceTimeMs,
@@ -172,12 +172,16 @@ export function routeHospitalsForEmergency(params: {
       : 0;
     const stalePenalty = isStaleData ? 50 : 0;
 
-    // Multi-factor ranking: operational capability -> openness -> freshness -> shortest ETA -> preferred/stroke tier -> ICU headroom
+    // Multi-factor ranking heuristic (awaiting regional EMS protocol sign-off):
+    // 1000 baseline - freshness penalty (-50) - unconfirmed specialist penalty (-40)
+    // - travel ETA weight (-10/min, -18/min in active cardiac arrest prioritizing rapid airway/resus)
+    // + preferred capabilities (+15 each) + ICU headroom (+2 per bed, capped at +12).
+    const etaWeight = category === "cardiac_arrest" ? 18 : 10;
     const score = isCapable
       ? 1000 -
         stalePenalty -
         unconfirmedSpecialistPenalty -
-        etaMinutes * 10 +
+        etaMinutes * etaWeight +
         preferredCount * 15 +
         Math.min(hospital.icuBedsAvailable, 6) * 2
       : -100 - etaMinutes;

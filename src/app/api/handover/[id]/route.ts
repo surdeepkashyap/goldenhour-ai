@@ -21,6 +21,26 @@ export async function GET(
 
   const check = canAccessHandover(session, handover, "read");
   if (!check.allowed) {
+    const isRevokedForEr =
+      check.status === 403 &&
+      session?.role === "er_staff" &&
+      Boolean(session.hospitalId) &&
+      handover.revokedHospitalIds.includes(session.hospitalId!);
+
+    if (isRevokedForEr) {
+      return NextResponse.json(
+        {
+          error: check.reason,
+          accessRevoked: true,
+          redacted: true,
+          standDownNotice:
+            "Case cancelled or rerouted to another facility — release any prepped bay. Patient clinical data has been redacted.",
+          handoverId: handover.id,
+          updatedAt: handover.updatedAt,
+        },
+        { status: 403 }
+      );
+    }
     return NextResponse.json({ error: check.reason }, { status: check.status });
   }
 

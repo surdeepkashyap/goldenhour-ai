@@ -13,6 +13,7 @@ export interface AuthTokenPayload {
 }
 
 export const ER_SESSION_COOKIE_NAME = "gh_er_session";
+export const BYSTANDER_SESSION_COOKIE_NAME = "gh_bystander_session";
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
@@ -129,8 +130,8 @@ export function extractCookieValue(
 }
 
 /**
- * Extracts either a Bearer / x-gh-token / query token (for SSE or case-scoped bystander calls)
- * or the signed ER session cookie.
+ * Extracts either a Bearer / x-gh-token header or HttpOnly session cookie.
+ * Never reads secret tokens from URL query parameters so bearer tokens cannot leak to access logs.
  */
 export async function authenticateRequest(
   request: Request
@@ -149,18 +150,25 @@ export async function authenticateRequest(
   }
 
   const url = new URL(request.url);
-  const queryToken = url.searchParams.get("token");
-  if (queryToken) {
-    const verified = await verifySignedToken(queryToken.trim());
+  const preferBystander = url.searchParams.get("scope") === "bystander";
+  const cookieHeader = request.headers.get("cookie");
+
+  const primaryCookie = preferBystander
+    ? BYSTANDER_SESSION_COOKIE_NAME
+    : ER_SESSION_COOKIE_NAME;
+  const secondaryCookie = preferBystander
+    ? ER_SESSION_COOKIE_NAME
+    : BYSTANDER_SESSION_COOKIE_NAME;
+
+  const firstToken = extractCookieValue(cookieHeader, primaryCookie);
+  if (firstToken) {
+    const verified = await verifySignedToken(firstToken);
     if (verified) return verified;
   }
 
-  const cookieToken = extractCookieValue(
-    request.headers.get("cookie"),
-    ER_SESSION_COOKIE_NAME
-  );
-  if (cookieToken) {
-    return verifySignedToken(cookieToken);
+  const secondToken = extractCookieValue(cookieHeader, secondaryCookie);
+  if (secondToken) {
+    return verifySignedToken(secondToken);
   }
 
   return null;

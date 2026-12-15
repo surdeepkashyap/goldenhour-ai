@@ -5,7 +5,7 @@ import {
   issueSignedToken,
   type SessionRole,
 } from "@/lib/auth";
-import { getErPasscodeAsync } from "@/lib/cf-env";
+import { verifyHospitalPasscodeAsync } from "@/lib/cf-env";
 import { HOSPITAL_REGISTRY } from "@/lib/hospitals";
 
 export async function GET(request: Request) {
@@ -31,14 +31,6 @@ export async function POST(request: Request) {
       staffName?: string;
     };
 
-    const expectedPasscode = await getErPasscodeAsync();
-    if (!body.passcode || body.passcode !== expectedPasscode) {
-      return NextResponse.json(
-        { error: "Invalid ER access passcode." },
-        { status: 401 }
-      );
-    }
-
     const requestedHospital = body.hospitalId || "all";
     const validHospital =
       requestedHospital === "all" ||
@@ -48,6 +40,19 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: "Unknown hospital facility ID." },
         { status: 400 }
+      );
+    }
+
+    const passcodeValid = body.passcode
+      ? await verifyHospitalPasscodeAsync(requestedHospital, body.passcode)
+      : false;
+    if (!passcodeValid) {
+      return NextResponse.json(
+        {
+          error:
+            "Invalid facility credential for the selected hospital scope.",
+        },
+        { status: 401 }
       );
     }
 

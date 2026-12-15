@@ -6,6 +6,7 @@ import {
 } from "@/lib/auth";
 import {
   listHandoversAsync,
+  resolveDurableObjectStub,
   subscribeToHandoverEvents,
   type HandoverEvent,
 } from "@/lib/handover-store";
@@ -17,6 +18,17 @@ export async function GET(request: Request) {
       { error: "Unauthorized SSE subscription. Authenticate first." },
       { status: 401 }
     );
+  }
+
+  // On Cloudflare Workers, host the authoritative SSE stream directly inside the single-writer Durable Object
+  // so mutations broadcast across edge isolates without isolate-local EventEmitter blind spots.
+  const doStub = await resolveDurableObjectStub();
+  if (doStub) {
+    return doStub.fetch("https://do/events", {
+      method: "GET",
+      headers: { "x-gh-verified-session": JSON.stringify(session) },
+      signal: request.signal,
+    });
   }
 
   const encoder = new TextEncoder();

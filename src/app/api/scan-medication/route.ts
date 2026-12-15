@@ -6,6 +6,7 @@ import {
   reconcileMedications,
 } from "@/lib/medications";
 import { normalizeEmergencyCategory } from "@/lib/protocols";
+import { checkRateLimit, getClientIpKey } from "@/lib/rate-limit";
 import type { EmergencyCategory, MedicationItem } from "@/lib/types";
 
 const MAX_BASE64_LENGTH = 7_000_000; // ~5 MB binary image cap
@@ -19,6 +20,21 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
 
 export async function POST(request: Request) {
   try {
+    const rl = checkRateLimit({
+      scope: "scan-medication",
+      key: getClientIpKey(request),
+      maxRequests: 40,
+      windowMs: 60_000,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: "Too many medication scan requests. Please wait briefly." },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rl.retryAfterSeconds) },
+        }
+      );
+    }
     const body = (await request.json()) as {
       category?: string;
       sampleScanId?: string;

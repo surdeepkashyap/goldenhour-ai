@@ -1,27 +1,21 @@
 # GoldenHour — 60-to-90-Second Live Pitch Demo Script
 
-> **Setup before going on stage:** Open `http://localhost:3000/demo` (or your running server URL). Keep the Emergency Number Region set cleanly (`India 112`), and explain upfront that **hospital facilities and ETAs are simulated demonstration fixtures** and **protocols are pending clinician review**.
+> **Setup:** Open `http://localhost:3000/demo`. State upfront: **all hospital names, ETAs, and capacities are simulated Indian corridor fixtures (`Bengaluru–Devanahalli`)** and **medical instructions carry `pending_clinician_review` governance**.
 
 ---
 
-## 0:00 – 0:15 | Frame the Problem & Safety Architecture
-- Point to the red emergency escalation bar at the top:
-  *"Notice three things right away: GoldenHour does NOT diagnose patients or auto-dial dispatch—it gives user-confirmed calling (`112` India primary, switchable to `108` ambulance or `911`), runs on **deterministic TypeScript clinical rules** (never LLM hallucinations), and separates **Simulated Hospitals** cleanly from live ER systems."*
+## 0:00 – 0:15 | Clinical Guardrails & Day-1 Practicality
+- Point to the persistent **`India 112`** emergency strip (`Region: India 112` switcher to `108` Ambulance / `911`, user-confirmed device dialler) and **Non-Diagnostic Demo Notice**.
+- Emphasize why this isn't an LLM wrapper: optional AI only extracts messy intake text; all safety precautions, exposure rules, and facility checks execute deterministically.
 
-## 0:15 – 0:35 | Scenario 1: Stroke + Apixaban Trap (Left Pane)
-1. Click **`1. Acute Stroke + Apixaban Exposure`** in the Demo Scenarios bar.
-2. Point to the timeline card:
-   *"Critical safety detail: we separate **Symptom Discovery (`20 min ago`)** from **Last Known Well (`to_be_confirmed`)** with caller source tracking—because assuming discovery equals onset can mislead stroke clinicians."*
-3. Scroll briefly to Section 2 (`Pending Clinician Review` + `SHA-256` integrity hash separated cleanly) and the **"Do NOT Do"** box (*withhold food/fluids/aspirin until swallowing and brain imaging assessment*).
-4. Show Section 3 (Medications):
-   *"ELIQUIS (Apixaban) doesn't say 'blocked from thrombolysis'—our software isn't a doctor. Instead it preserves provenance + last-dose window and pins an **urgent clinician review request**."*
-5. Show Section 4 (Facility Matching + Area/GPS controls):
-   *"Oakridge (3m) and Mercy (5m) are excluded for lacking Operational Brain CT; Bayview (8m) is excluded for rejecting transfers. St. Jude Stroke Center (7m simulated) is matched with verification timestamps."*
+## 0:15 – 0:35 | Scenario 1: Stroke + Apixaban Exposure (Left Pane)
+1. Click **`1. Acute Stroke + Apixaban Exposure`**.
+2. Point to **Symptom Discovery (`20m ago`) vs. Last Known Well (`to_be_confirmed`)** + source tracking (`±5m` clock-skew tolerance on backend validation).
+3. Show Section 3 (Eliquis/Apixaban): flags **anticoagulant exposure history** + prompts last-dose timing & urgent clinician review (never claims active bleeding or vetoes treatment).
+4. Show Section 4: excludes **Nagarbhavi Urgent Clinic (3m)** & **Kaveri Community (5m)** for lacking Stroke CT, excludes **Lakeview (8m)** on diversion, and matches **Vikram Stroke Center (7m simulated)** — or jump to `/` -> `Devanahalli Rural Trailhead` + `Snakebite` to contrast **9m Rural PHC exclusion vs ~60m (`27.15 km`) District Tox & ICU referral**!
 
-## 0:35 – 0:55 | Live Authenticated Handover, Bay Assignment & Arrival (Split Sync)
-1. Click **`Unlock ER Console (Demo Scope)`** on the right pane (authenticating an HMAC-SHA256 ER session + SSE stream—without login, ER data stays blocked at `HTTP 401`).
-2. Click **`Transmit STROKE_BRIEF Brief to St. Jude Stroke Center`** on the left pane.
-   *"Instead of forcing stroke into a generic trauma card, GoldenHour emits a **`STROKE_BRIEF`**. It hits `St. Jude`'s queue instantaneously over SSE."*
-3. On the right ER Console, click **`Acknowledge & Assign Bay`** (`Stroke CT Bay 2`):
-   *"Watch the bystander phone on the left immediately confirm **`Stroke CT Bay 2 Prepped` at `v2`**—version-checked (`expectedVersion`), idempotent, and backed by an immutable audit trail."*
-4. Optionally click **`Patient Arrived`** (`v3`) and toggle the **`Arrived`** queue filter pill—or switch to `/` -> **`Cardiac Arrest (CPR)`** to show the **`100–120 compressions/min`** Web Audio pacing aid and **`Copy Brief`** offline fallback!
+## 0:35 – 0:55 | Per-Hospital Auth, Cookie SSE & No-Dashboard Door Sheet
+1. Click **`Authenticate Demo ER Pane`** (or open `/er-dashboard` and demonstrate how `vikram-er-demo` cannot access `Metro Trauma Level-1`).
+2. Click **`ER Door Sheet`** on the left pane to show how any ER triage desk can read/print the structured `STROKE_BRIEF` summary even with zero hospital software integration!
+3. Click **`Transmit STROKE_BRIEF Brief to Vikram Stroke Center`** -> right pane renders **`STROKE_BRIEF`** + **`Export FHIR JSON`**.
+4. Click **`Acknowledge & Assign Bay`** (`Stroke CT Bay 2`) -> left pane immediately confirms **`Vikram Stroke Center — Stroke CT Bay 2 Prepped` at `v2`** via cookie-authenticated SSE (zero tokens in query strings!).

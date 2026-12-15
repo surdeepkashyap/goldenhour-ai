@@ -1,5 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  canAccessHandover,
+  filterHandoversForSession,
+  type AuthTokenPayload,
+} from "./auth";
+import {
   applyHandoverCancel,
   applyHandoverPatch,
   applyHandoverReroute,
@@ -11,6 +16,11 @@ import {
 } from "./handover-logic";
 import type { HandoverRecord } from "./types";
 
+interface SseSubscriber {
+  session: AuthTokenPayload;
+  send: (eventName: string, payload: unknown) => void;
+}
+
 /**
  * Authoritative Single-Writer Cloudflare Durable Object for live handover state.
  * Uses Durable Object SQLite storage for linearizable reads/writes, monotonic
@@ -20,6 +30,8 @@ import type { HandoverRecord } from "./types";
  * case-scoped authorization are enforced in the Worker API layer before DO calls.
  */
 export class HandoverCoordinatorDO extends DurableObject {
+  private subscribers = new Map<string, SseSubscriber>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -90,8 +102,97 @@ export class HandoverCoordinatorDO extends DurableObject {
     );
   }
 
+  private broadcastEvent(
+    type:
+      | "handover_created"
+      | "handover_updated"
+      | "handover_rerouted"
+      | "handover_cancelled",
+    handover: HandoverRecord
+  ): void {
+    const ts = new Date().toISOString();
+    for (const [, sub] of this.subscribers) {
+      const check = canAccessHandover(sub.session, handover, "read");
+      if (check.allowed) {
+        sub.send(type, { type, handover, timestamp: ts });
+      } else if (
+        sub.session.role === "er_staff" &&
+        sub.session.hospitalId &&
+        handover.revokedHospitalIds.includes(sub.session.hospitalId)
+      ) {
+        sub.send("access_revoked", {
+          handoverId: handover.id,
+          reason:
+            "Case cancelled or rerouted to another facility — release any prepped bay. Patient clinical data redacted.",
+          standDown: true,
+          timestamp: ts,
+        });
+      }
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+
+    if (request.method === "GET" && url.pathname === "/events") {
+      const sessionHeader = request.headers.get("x-gh-verified-session");
+      if (!sessionHeader) {
+        return Response.json({ error: "Missing session header." }, { status: 401 });
+      }
+      const session = JSON.parse(sessionHeader) as AuthTokenPayload;
+      const encoder = new TextEncoder();
+      const subId = crypto.randomUUID();
+
+      const stream = new ReadableStream({
+        start: (controller) => {
+          const send = (eventName: string, payload: unknown) => {
+            try {
+              controller.enqueue(
+                encoder.encode(
+                  `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`
+                )
+              );
+            } catch {
+              this.subscribers.delete(subId);
+            }
+          };
+
+          this.subscribers.set(subId, { session, send });
+
+          const scoped = filterHandoversForSession(session, this.readAllActive());
+          send("snapshot", {
+            handovers: scoped,
+            timestamp: new Date().toISOString(),
+          });
+
+          const heartbeat = setInterval(() => {
+            send("ping", { timestamp: new Date().toISOString() });
+          }, 15000);
+
+          request.signal.addEventListener("abort", () => {
+            clearInterval(heartbeat);
+            this.subscribers.delete(subId);
+            try {
+              controller.close();
+            } catch {
+              // stream already closed
+            }
+          });
+        },
+        cancel: () => {
+          this.subscribers.delete(subId);
+        },
+      });
+
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    }
 
     if (request.method === "GET" && url.pathname === "/list") {
       return Response.json({ handovers: this.readAllActive() });
@@ -138,6 +239,7 @@ export class HandoverCoordinatorDO extends DurableObject {
         );
       }
 
+      this.broadcastEvent("handover_created", record);
       return Response.json({ handover: record }, { status: 201 });
     }
 
@@ -157,6 +259,7 @@ export class HandoverCoordinatorDO extends DurableObject {
       }
       if (!outcome.deduplicated) {
         this.writeRecord(outcome.handover);
+        this.broadcastEvent("handover_updated", outcome.handover);
       }
       return Response.json({
         handover: outcome.handover,
@@ -179,6 +282,7 @@ export class HandoverCoordinatorDO extends DurableObject {
         );
       }
       this.writeRecord(outcome.handover);
+      this.broadcastEvent("handover_rerouted", outcome.handover);
       return Response.json({ handover: outcome.handover });
     }
 
@@ -197,6 +301,7 @@ export class HandoverCoordinatorDO extends DurableObject {
         );
       }
       this.writeRecord(outcome.handover);
+      this.broadcastEvent("handover_cancelled", outcome.handover);
       return Response.json({ handover: outcome.handover });
     }
 

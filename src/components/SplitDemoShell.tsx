@@ -44,7 +44,7 @@ export function SplitDemoShell({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        passcode: "goldenhour-er-demo",
+        passcode: "goldenhour-cmd-demo",
         hospitalId: "all",
         role: "admin_demo",
       }),

@@ -1,5 +1,5 @@
-const CACHE_NAME = "goldenhour-static-v1";
-const PRECACHE_URLS = ["/", "/manifest.json", "/icon.svg"];
+const CACHE_NAME = "goldenhour-static-v2";
+const PRECACHE_URLS = ["/", "/demo", "/er-dashboard", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -33,7 +33,15 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (response && response.ok && (url.pathname === "/" || url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/assets/"))) {
+        if (
+          response &&
+          response.ok &&
+          (url.pathname === "/" ||
+            url.pathname === "/demo" ||
+            url.pathname === "/er-dashboard" ||
+            url.pathname.startsWith("/_next/static/") ||
+            url.pathname.startsWith("/assets/"))
+        ) {
           const copy = response.clone();
           void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
         }

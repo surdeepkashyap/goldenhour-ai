@@ -311,9 +311,9 @@ export const CLINICAL_PROTOCOLS: Record<EmergencyCategory, ClinicalProtocol> = {
         order: 2,
         title: "Apply Continuous Firm Direct Pressure (+ Trauma Extremity Escalation)",
         instruction:
-          "Press firmly and steadily with clean cloth or gauze directly on the bleeding source. If soaked, layer fresh dressings on top without lifting. For life-threatening extremity hemorrhage uncontrolled by direct pressure, escalate per approved trauma bleeding-control protocols (and record any tourniquet placement time for clinicians).",
+          "Press firmly and steadily with clean cloth or gauze directly on the bleeding source. If soaked, layer fresh dressings on top without lifting. For life-threatening extremity hemorrhage uncontrolled by direct pressure, apply a commercial windlass tourniquet ONLY if available and trained/guided by 112 dispatch (NEVER tie improvised wire, thin cord, or rope, and record tourniquet time).",
         voicePrompt:
-          "Step 2. Apply continuous firm direct pressure directly on the wound. Follow dispatcher or trauma protocol if limb bleeding cannot be controlled.",
+          "Step 2. Apply continuous firm direct pressure directly on the wound. Only use a commercial tourniquet if trained or guided by 112 dispatch.",
         criticalNote:
           "Distinct from snakebite: tourniquets are ONLY for severe uncontrolled traumatic limb bleeding under trauma protocol, NEVER for snakebite.",
       },
@@ -379,7 +379,7 @@ export const CLINICAL_PROTOCOLS: Record<EmergencyCategory, ClinicalProtocol> = {
         order: 2,
         title: "Assist With Person's Prescribed Epinephrine Auto-Injector",
         instruction:
-          "If the person carries their own prescribed epinephrine auto-injector, assist them in administering it into the outer mid-thigh as labeled and record the exact time.",
+          "If the person carries their own prescribed epinephrine auto-injector, assist them in administering it into the outer mid-thigh as labeled and record the exact time. If severe breathing/shock symptoms persist 5–15 minutes while awaiting 112, follow dispatcher or care-plan guidance regarding a second prescribed dose.",
         voicePrompt:
           "Step 2. Assist with their own prescribed epinephrine auto-injector in the outer mid-thigh if carried, and record the time.",
         criticalNote: "Log exact time of any prescribed epinephrine administration.",
@@ -520,11 +520,11 @@ export const CLINICAL_PROTOCOLS: Record<EmergencyCategory, ClinicalProtocol> = {
       {
         id: "choke-3",
         order: 3,
-        title: "Deliver Up to 5 Abdominal Thrusts (If Still Obstructed)",
+        title: "Deliver Up to 5 Abdominal Thrusts (Or Chest Thrusts if Pregnant)",
         instruction:
-          "Stand behind, place a fist above the navel (below the breastbone), grasp with your other hand, and pull sharply inward and upward up to 5 times. Alternate 5 back blows and 5 thrusts.",
+          "Stand behind, place a fist above the navel (below the breastbone), grasp with your other hand, and pull sharply inward and upward up to 5 times. If visibly pregnant or too large to encircle, deliver chest thrusts against the lower breastbone instead. Infants under 1 year require specialized infant back blows/chest thrusts rather than abdominal thrusts.",
         voicePrompt:
-          "Step 3. Give up to 5 inward and upward abdominal thrusts above the navel, alternating with 5 back blows.",
+          "Step 3. Give up to 5 inward and upward abdominal thrusts above the navel (or chest thrusts if pregnant), alternating with 5 back blows.",
       },
       {
         id: "choke-4",

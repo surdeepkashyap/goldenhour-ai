@@ -84,6 +84,15 @@ function playErAlertChime() {
   }
 }
 
+const DEMO_PASSCODE_HINTS: Record<string, string> = {
+  all: "goldenhour-cmd-demo",
+  "hosp-vikram-neuro": "vikram-er-demo",
+  "hosp-metro-trauma": "metro-er-demo",
+  "hosp-district-tox": "district-er-demo",
+  "hosp-kaveri-community": "kaveri-er-demo",
+  "hosp-lakeview-diverted": "lakeview-er-demo",
+};
+
 export function ErDashboard({
   initialHandovers,
   initialTimestampMs,
@@ -94,11 +103,15 @@ export function ErDashboard({
 }: ErDashboardProps) {
   const [session, setSession] = useState<ErSessionInfo>(initialSession);
   const [loginHospitalId, setLoginHospitalId] = useState("all");
-  const [passcodeInput, setPasscodeInput] = useState("goldenhour-er-demo");
+  const [passcodeInput, setPasscodeInput] = useState("goldenhour-cmd-demo");
   const [authError, setAuthError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   const [handovers, setHandovers] = useState<HandoverRecord[]>(initialHandovers);
+  const [standDownNotices, setStandDownNotices] = useState<
+    Array<{ handoverId: string; reason: string; timestamp: string }>
+  >([]);
+  const [exportedFhir, setExportedFhir] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(
     initialHandovers[0]?.id ?? null
   );
@@ -208,9 +221,23 @@ export function ErDashboard({
 
     const onRevoked = (event: MessageEvent) => {
       try {
-        const data = JSON.parse(event.data) as { handoverId?: string };
+        const data = JSON.parse(event.data) as {
+          handoverId?: string;
+          reason?: string;
+          timestamp?: string;
+        };
         if (!data.handoverId) return;
         setHandovers((prev) => prev.filter((h) => h.id !== data.handoverId));
+        setStandDownNotices((prev) => [
+          {
+            handoverId: data.handoverId!,
+            reason:
+              data.reason ||
+              "Case cancelled or rerouted to another facility — release prepped bay (PHI redacted).",
+            timestamp: data.timestamp || new Date().toISOString(),
+          },
+          ...prev.filter((n) => n.handoverId !== data.handoverId).slice(0, 4),
+        ]);
       } catch {
         // ignore
       }
@@ -471,7 +498,11 @@ export function ErDashboard({
               </label>
               <select
                 value={loginHospitalId}
-                onChange={(e) => setLoginHospitalId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setLoginHospitalId(nextId);
+                  setPasscodeInput(DEMO_PASSCODE_HINTS[nextId] ?? "");
+                }}
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-white"
               >
                 <option value="all">
@@ -489,7 +520,7 @@ export function ErDashboard({
 
             <div className="space-y-1">
               <label className="block font-semibold text-slate-300">
-                ER Staff Demo Passcode
+                Facility Credential / Demo Passcode
               </label>
               <input
                 type="password"
@@ -498,7 +529,11 @@ export function ErDashboard({
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-white"
               />
               <p className="text-[11px] text-slate-400">
-                Demo passcode: <code className="font-mono text-amber-300">goldenhour-er-demo</code> (or <code className="font-mono">ER_ACCESS_PASSCODE</code> env var).
+                Selected scope credential:{" "}
+                <code className="font-mono text-amber-300">
+                  {DEMO_PASSCODE_HINTS[loginHospitalId] || "configure-env-passcode"}
+                </code>{" "}
+                (per-facility credentials in demo; production requires hospital OIDC/SAML SSO).
               </p>
             </div>
 
@@ -590,6 +625,26 @@ export function ErDashboard({
       {actionError && (
         <div className="rounded-xl border border-amber-500/60 bg-amber-950/50 px-4 py-2 text-xs text-amber-200">
           {actionError}
+        </div>
+      )}
+
+      {standDownNotices.length > 0 && (
+        <div className="rounded-xl border border-amber-500/70 bg-amber-950/60 px-4 py-2.5 text-xs text-amber-100 space-y-1">
+          <div className="flex items-center justify-between gap-2 font-bold text-amber-300">
+            <span>Stand-Down Notice (Case Rerouted / Cancelled — PHI Redacted)</span>
+            <button
+              type="button"
+              onClick={() => setStandDownNotices([])}
+              className="text-[10px] underline text-amber-200"
+            >
+              Dismiss
+            </button>
+          </div>
+          {standDownNotices.map((n) => (
+            <div key={n.handoverId}>
+              <code className="font-mono">{n.handoverId}</code>: {n.reason}
+            </div>
+          ))}
         </div>
       )}
 
@@ -939,6 +994,32 @@ export function ErDashboard({
                       >
                         <XCircle className="h-3.5 w-3.5" />
                         Close / Cancel Case
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof navigator === "undefined" || !navigator.clipboard) return;
+                          const bundle = {
+                            resourceType: "Bundle",
+                            type: "message",
+                            timestamp: activeHandover.updatedAt,
+                            goldenHourVersion: activeHandover.version,
+                            template: activeHandover.conditionHandover.templateType,
+                            timeline: activeHandover.timeline,
+                            medications: activeHandover.medications,
+                            hazards: activeHandover.hazards,
+                            actionsCompleted: activeHandover.completedActions,
+                            erStatus: activeHandover.status,
+                            erAssignedBay: activeHandover.erAssignedBay,
+                          };
+                          void navigator.clipboard.writeText(JSON.stringify(bundle, null, 2));
+                          setExportedFhir(true);
+                          setTimeout(() => setExportedFhir(false), 2000);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-600 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-800"
+                        title="Copy structured FHIR-style JSON bundle for EHR/HIS ingestion"
+                      >
+                        {exportedFhir ? "Copied JSON!" : "Export FHIR JSON"}
                       </button>
                     </div>
                   </div>

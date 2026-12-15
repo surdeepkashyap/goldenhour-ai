@@ -254,7 +254,7 @@ export function subscribeToHandoverEvents(
 const COORDINATOR_DO_NAME = "goldenhour-authoritative-coordinator";
 const KV_HANDOVERS_KEY = "goldenhour:handovers:v2";
 
-async function resolveDurableObjectStub(): Promise<DurableObjectStubLike | null> {
+export async function resolveDurableObjectStub(): Promise<DurableObjectStubLike | null> {
   const cfEnv = await getCloudflareEnv();
   const ns = cfEnv?.HANDOVER_DO ?? getRuntimeDurableObjectNamespace();
   if (!ns) return null;

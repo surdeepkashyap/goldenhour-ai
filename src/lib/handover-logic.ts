@@ -212,7 +212,8 @@ export function validateTimelineTimestamps(params: {
   lastKnownWellTimestamp?: string | null;
   symptomDiscoveryTimestamp?: string;
 }): { valid: true } | { valid: false; error: string } {
-  const maxAllowedFutureMs = Date.now() + 60_000;
+  // Allow +/- 5 minutes client clock-skew tolerance so mobile drift never blocks genuine intake
+  const maxAllowedFutureMs = Date.now() + 5 * 60_000;
   if (
     params.lastKnownWellTimestamp !== undefined &&
     params.lastKnownWellTimestamp !== null
@@ -227,7 +228,7 @@ export function validateTimelineTimestamps(params: {
     if (lkwMs > maxAllowedFutureMs) {
       return {
         valid: false,
-        error: "Last Known Well timestamp cannot be in the future.",
+        error: "Last Known Well timestamp cannot exceed server clock by more than 5 minutes.",
       };
     }
   }
@@ -243,7 +244,7 @@ export function validateTimelineTimestamps(params: {
     if (discMs > maxAllowedFutureMs) {
       return {
         valid: false,
-        error: "Symptom discovery timestamp cannot be in the future.",
+        error: "Symptom discovery timestamp cannot exceed server clock by more than 5 minutes.",
       };
     }
   }

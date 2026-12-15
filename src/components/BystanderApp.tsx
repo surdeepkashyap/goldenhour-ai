@@ -155,28 +155,28 @@ const SPEECH_LANGUAGES = [
 
 const SIMULATED_LOCATION_PRESETS = [
   {
-    id: "oakridge",
-    label: "Oakridge Corridor (Simulated Demo Preset)",
-    lat: 37.7755,
-    lng: -122.4235,
+    id: "bengaluru_central",
+    label: "Central Bengaluru Demo Sector (Simulated)",
+    lat: 12.9716,
+    lng: 77.5946,
   },
   {
-    id: "civic",
-    label: "Civic Expressway Mile 14 (Simulated)",
-    lat: 37.774,
-    lng: -122.419,
+    id: "ring_road",
+    label: "Ring Road Expressway KM 14 (Simulated)",
+    lat: 12.968,
+    lng: 77.601,
   },
   {
-    id: "pinehurst",
-    label: "Pinehurst Ridge Trailhead (Simulated)",
-    lat: 37.824,
-    lng: -122.478,
+    id: "devanahalli_rural",
+    label: "Devanahalli Rural Trailhead (Simulated ~27 km)",
+    lat: 13.275,
+    lng: 77.72,
   },
   {
-    id: "harbor",
-    label: "Harbor Downtown Sector (Simulated)",
-    lat: 37.785,
-    lng: -122.401,
+    id: "indiranagar_hub",
+    label: "Indiranagar East Sector (Simulated)",
+    lat: 12.978,
+    lng: 77.641,
   },
 ] as const;
 
@@ -241,10 +241,11 @@ export function BystanderApp({
     label: string;
     source: "preset_demo" | "browser_gps" | "manual";
   }>(() => ({
-    lat: initialScenario?.location.lat ?? 37.7755,
-    lng: initialScenario?.location.lng ?? -122.4235,
+    lat: initialScenario?.location.lat ?? 12.9716,
+    lng: initialScenario?.location.lng ?? 77.5946,
     label:
-      initialScenario?.location.label ?? "Oakridge Corridor (Simulated Demo Preset)",
+      initialScenario?.location.label ??
+      "Central Bengaluru Demo Sector (Simulated)",
     source: "preset_demo",
   }));
   const [gpsNotice, setGpsNotice] = useState<string | null>(null);
@@ -302,15 +303,16 @@ export function BystanderApp({
   const [speechError, setSpeechError] = useState<string | null>(null);
   const [readAloudEnabled, setReadAloudEnabled] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
+  const [showTriageDoorCard, setShowTriageDoorCard] = useState(false);
 
   const [routing, setRouting] = useState<RoutingResult>(() =>
     routeHospitalsForEmergency({
       category: initialScenario?.category ?? "stroke",
-      lat: initialScenario?.location.lat ?? 37.7755,
-      lng: initialScenario?.location.lng ?? -122.4235,
+      lat: initialScenario?.location.lat ?? 12.9716,
+      lng: initialScenario?.location.lng ?? 77.5946,
       locationLabel:
         initialScenario?.location.label ??
-        "Oakridge Corridor (Simulated Demo Preset)",
+        "Central Bengaluru Demo Sector (Simulated)",
       locationSource: "preset_demo",
       referenceTimeMs: initialTimestampMs,
     })
@@ -392,14 +394,12 @@ export function BystanderApp({
     []
   );
 
-  // Authenticated SSE subscription + polling fallback for case status updates
+  // Authenticated cookie-based SSE subscription + polling fallback (no tokens in query string)
   useEffect(() => {
     if (!activeHandover?.id || !bystanderToken) return;
     const handoverId = activeHandover.id;
 
-    const es = new EventSource(
-      `/api/events?token=${encodeURIComponent(bystanderToken)}`
-    );
+    const es = new EventSource("/api/events?scope=bystander");
 
     const handleServerEvent = (event: MessageEvent) => {
       try {
@@ -1924,7 +1924,7 @@ export function BystanderApp({
             <select
               aria-label="Simulated Location Corridor"
               onChange={(e) => handleSelectSimulatedLocation(e.target.value)}
-              defaultValue="oakridge"
+              defaultValue="bengaluru_central"
               className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200"
             >
               {SIMULATED_LOCATION_PRESETS.map((p) => (
@@ -2187,6 +2187,16 @@ export function BystanderApp({
             <span>{copiedBrief ? "Copied!" : "Copy Brief"}</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowTriageDoorCard((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-2xl border border-sky-500/50 bg-sky-950/40 px-4 py-3 text-xs font-bold text-sky-200 hover:bg-sky-900/50"
+            title="Works without an ER dashboard — show structured summary directly at the triage desk"
+          >
+            <FileText className="h-4 w-4 text-sky-400" />
+            <span>{showTriageDoorCard ? "Hide Door Sheet" : "ER Door Sheet"}</span>
+          </button>
+
           {activeHandover && activeHandover.status !== "cancelled" && (
             <button
               type="button"
@@ -2198,6 +2208,44 @@ export function BystanderApp({
             </button>
           )}
         </div>
+
+        {showTriageDoorCard && (
+          <div className="rounded-xl border-2 border-slate-200 bg-white text-slate-950 p-4 space-y-2 shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-300 pb-2">
+              <div>
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-rose-700">
+                  GOLDENHOUR TRIAGE DOOR SUMMARY (NO DASHBOARD REQUIRED)
+                </div>
+                <div className="text-sm font-extrabold">
+                  {protocol.label} • {previewConditionHandover.templateType}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-bold text-white"
+              >
+                Print / Save Card
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              {previewConditionHandover.sections.map((sec) => (
+                <div key={sec.heading}>
+                  <strong>{sec.heading}:</strong> {sec.value}
+                </div>
+              ))}
+            </div>
+            {hazards.length > 0 && (
+              <div className="rounded-lg bg-rose-100 border border-rose-400 p-2 text-xs text-rose-950 font-semibold">
+                EXPOSURE ALERTS (CLINICIAN REVIEW):{" "}
+                {hazards.map((h) => `${h.title} — ${h.erActionRequired}`).join(" | ")}
+              </div>
+            )}
+            <div className="text-[10px] text-slate-600">
+              Governance: {protocol.governance.protocolVersion} ({protocol.governance.approvalStatus}) • Target (Sim): {selectedHospital?.hospital.shortName ?? "Unselected"}
+            </div>
+          </div>
+        )}
 
         {activeHandover && (
           <div

@@ -5,9 +5,25 @@ import {
   matchMedicationsFromText,
 } from "@/lib/medications";
 import { CLINICAL_PROTOCOLS, normalizeEmergencyCategory } from "@/lib/protocols";
+import { checkRateLimit, getClientIpKey } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
   try {
+    const rl = checkRateLimit({
+      scope: "triage",
+      key: getClientIpKey(request),
+      maxRequests: 40,
+      windowMs: 60_000,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: "Too many intake requests. Please wait briefly." },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rl.retryAfterSeconds) },
+        }
+      );
+    }
     const body = (await request.json()) as {
       text?: string;
       category?: string;

@@ -16,6 +16,7 @@ import { POST as handoverReroutePost } from "@/app/api/handover/[id]/reroute/rou
 import { POST as handoverCancelPost } from "@/app/api/handover/[id]/cancel/route";
 import { POST as scanMedPost } from "@/app/api/scan-medication/route";
 import { POST as triagePost } from "@/app/api/triage/route";
+import { clearRateLimitBuckets } from "../rate-limit";
 import {
   extractTriageFacts,
   extractTriageFactsOffline,
@@ -149,7 +150,7 @@ describe("2. Medication Exposure Alerts & Conflict Reconciliation", () => {
 });
 
 describe("3. Capability Routing, Stale Data, Tie-Breaking & Failure Handling", () => {
-  it("excludes Oakridge & Mercy (lacking stroke CT) and Bayview (diverted) in Stroke Scenario", () => {
+  it("excludes Nagarbhavi & Kaveri Community (lacking stroke CT) and Lakeview (diverted) in Stroke Scenario", () => {
     const s = DEMO_SCENARIOS[0];
     const res = routeHospitalsForEmergency({
       category: s.category,
@@ -158,14 +159,14 @@ describe("3. Capability Routing, Stale Data, Tie-Breaking & Failure Handling", (
       referenceTimeMs: Date.parse("2026-12-15T15:40:00.000Z"),
     });
     expect(res.isSimulatedData).toBe(true);
-    expect(res.recommended?.hospital.id).toBe("hosp-st-jude-stroke");
-    expect(res.bypassedCloser.some((b) => b.hospital.id === "clinic-oakridge")).toBe(true);
-    expect(res.bypassedCloser.some((b) => b.hospital.id === "hosp-mercy-community")).toBe(
+    expect(res.recommended?.hospital.id).toBe("hosp-vikram-neuro");
+    expect(res.bypassedCloser.some((b) => b.hospital.id === "clinic-nagarbhavi")).toBe(true);
+    expect(res.bypassedCloser.some((b) => b.hospital.id === "hosp-kaveri-community")).toBe(
       true
     );
   });
 
-  it("requires confirmed antivenom + monitoring + ICU in Snakebite Scenario", () => {
+  it("models realistic rural snakebite distances (>30m regional Tox vs closer unstocked PHC)", () => {
     const s = DEMO_SCENARIOS[2];
     const res = routeHospitalsForEmergency({
       category: s.category,
@@ -173,16 +174,20 @@ describe("3. Capability Routing, Stale Data, Tie-Breaking & Failure Handling", (
       lng: s.location.lng,
       referenceTimeMs: Date.parse("2026-12-15T15:40:00.000Z"),
     });
-    expect(res.recommended?.hospital.id).toBe("hosp-valley-tox");
+    expect(res.recommended?.hospital.id).toBe("hosp-district-tox");
     expect(res.recommended?.hospital.capabilities).toContain("antivenom");
     expect(res.recommended?.hospital.capabilities).toContain("antivenom_monitoring");
+    expect(res.recommended?.etaMinutes).toBeGreaterThanOrEqual(45);
+    expect(
+      res.bypassedCloser.some((b) => b.hospital.id === "clinic-devanahalli-phc")
+    ).toBe(true);
   });
 
   it("flags stale hospital capability data when verification age exceeds threshold", () => {
     const res = routeHospitalsForEmergency({
       category: "stroke",
-      lat: 37.7755,
-      lng: -122.4235,
+      lat: 12.9716,
+      lng: 77.5946,
       referenceTimeMs: Date.parse("2026-12-15T19:00:00.000Z"), // > 3 hrs later
     });
     expect(res.recommended?.isStaleData).toBe(true);
@@ -206,12 +211,12 @@ describe("3. Capability Routing, Stale Data, Tie-Breaking & Failure Handling", (
   });
 
   it("provides tie-breaker note when two equivalent facilities have close suitability", () => {
-    const a = { ...HOSPITAL_REGISTRY[2], id: "hosp-a", shortName: "Alpha Stroke", lat: 37.76, lng: -122.41 };
-    const b = { ...HOSPITAL_REGISTRY[2], id: "hosp-b", shortName: "Beta Stroke", lat: 37.761, lng: -122.411 };
+    const a = { ...HOSPITAL_REGISTRY[2], id: "hosp-a", shortName: "Alpha Stroke", lat: 12.956, lng: 77.608 };
+    const b = { ...HOSPITAL_REGISTRY[2], id: "hosp-b", shortName: "Beta Stroke", lat: 12.957, lng: 77.609 };
     const res = routeHospitalsForEmergency({
       category: "stroke",
-      lat: 37.775,
-      lng: -122.423,
+      lat: 12.9716,
+      lng: 77.5946,
       hospitals: [a, b],
       referenceTimeMs: Date.parse("2026-12-15T15:40:00.000Z"),
     });
@@ -261,8 +266,8 @@ describe("4. Timeline Separation, Condition Templates, Versioning & Conflict Pre
           incidentTranscript: "Slurred speech noticed 20m ago",
           completedActions: [],
           medications: [],
-          selectedHospitalId: "hosp-st-jude-stroke",
-          selectedHospitalName: "St. Jude Stroke Center",
+          selectedHospitalId: "hosp-vikram-neuro",
+          selectedHospitalName: "Vikram Stroke Center",
           selectedHospitalEtaMinutes: 7,
         },
         storePath
@@ -406,8 +411,8 @@ describe("4. Timeline Separation, Condition Templates, Versioning & Conflict Pre
           incidentTranscript: "Slurred speech",
           completedActions: [],
           medications: [],
-          selectedHospitalId: "hosp-st-jude-stroke",
-          selectedHospitalName: "St. Jude Stroke Center",
+          selectedHospitalId: "hosp-vikram-neuro",
+          selectedHospitalName: "Vikram Stroke Center",
           selectedHospitalEtaMinutes: 7,
         },
         storePath
@@ -420,7 +425,7 @@ describe("4. Timeline Separation, Condition Templates, Versioning & Conflict Pre
           actorRole: "bystander",
           actorId: "bystander:gh-rr-1",
           newHospitalId: "hosp-metro-trauma",
-          newHospitalName: "Metro General Level-1",
+          newHospitalName: "Metro Trauma Level-1",
           newHospitalEtaMinutes: 9,
           reason: "Ambulance redirected",
         },
@@ -429,7 +434,7 @@ describe("4. Timeline Separation, Condition Templates, Versioning & Conflict Pre
       expect(rerouted.ok).toBe(true);
       if (rerouted.ok) {
         expect(rerouted.handover.status).toBe("rerouted");
-        expect(rerouted.handover.revokedHospitalIds).toContain("hosp-st-jude-stroke");
+        expect(rerouted.handover.revokedHospitalIds).toContain("hosp-vikram-neuro");
         expect(rerouted.handover.auditLog.length).toBe(2);
       }
 
@@ -472,9 +477,9 @@ describe("4. Timeline Separation, Condition Templates, Versioning & Conflict Pre
           incidentTranscript: "Snakebite",
           completedActions: [],
           medications: [],
-          selectedHospitalId: "hosp-valley-tox",
-          selectedHospitalName: "Valley Regional Tox/ICU",
-          selectedHospitalEtaMinutes: 9,
+          selectedHospitalId: "hosp-district-tox",
+          selectedHospitalName: "District Tox & ICU",
+          selectedHospitalEtaMinutes: 60,
         },
         mockKv
       );
@@ -493,13 +498,13 @@ describe("4. Timeline Separation, Condition Templates, Versioning & Conflict Pre
 });
 
 describe("5. API Integration, Access Control, Revocation & Error Handling", () => {
-  it("enforces authentication, hospital-scoped permissions, revocation on reroute, and clean error codes", async () => {
+  it("enforces per-hospital authentication, stand-down notices on revocation, clock-skew tolerance, and rate limits", async () => {
+    clearRateLimitBuckets();
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "goldenhour-api-"));
     const prevStoreEnv = process.env.GOLDENHOUR_STORE_PATH;
     process.env.GOLDENHOUR_STORE_PATH = path.join(tempDir, "api-handovers.json");
 
     try {
-      // 1. Unauthenticated requests to protected endpoints must fail with 401
       const unauthList = await handoverListGet(
         new Request("http://localhost/api/handover")
       );
@@ -510,45 +515,43 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
       );
       expect(unauthSse.status).toBe(401);
 
-      // 2. Invalid passcode must fail with 401
-      const badLogin = await authSessionPost(
+      // Per-hospital passcode isolation: Vikram passcode cannot authenticate Metro (401)
+      const crossLoginDeny = await authSessionPost(
         new Request("http://localhost/api/auth/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            passcode: "wrong-password",
-            hospitalId: "hosp-st-jude-stroke",
+            passcode: "vikram-er-demo",
+            hospitalId: "hosp-metro-trauma",
           }),
         })
       );
-      expect(badLogin.status).toBe(401);
+      expect(crossLoginDeny.status).toBe(401);
 
-      // 3. Authenticate ER Staff scoped to St. Jude Stroke Center & Metro General
-      const stJudeLoginRes = await authSessionPost(
+      const vikramLoginRes = await authSessionPost(
         new Request("http://localhost/api/auth/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            passcode: "goldenhour-er-demo",
-            hospitalId: "hosp-st-jude-stroke",
+            passcode: "vikram-er-demo",
+            hospitalId: "hosp-vikram-neuro",
           }),
         })
       );
-      const stJudeToken = ((await stJudeLoginRes.json()) as { token: string }).token;
+      const vikramToken = ((await vikramLoginRes.json()) as { token: string }).token;
 
       const metroLoginRes = await authSessionPost(
         new Request("http://localhost/api/auth/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            passcode: "goldenhour-er-demo",
+            passcode: "metro-er-demo",
             hospitalId: "hosp-metro-trauma",
           }),
         })
       );
       const metroToken = ((await metroLoginRes.json()) as { token: string }).token;
 
-      // 4. Create handover targeted at St. Jude -> returns case-scoped bystanderToken
       const createRes = await handoverCreatePost(
         new Request("http://localhost/api/handover", {
           method: "POST",
@@ -564,18 +567,18 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
             incidentTranscript: "Slurred speech",
             completedActions: [],
             medications: [],
-            selectedHospitalId: "hosp-st-jude-stroke",
-            selectedHospitalName: "St. Jude Stroke Center",
+            selectedHospitalId: "hosp-vikram-neuro",
+            selectedHospitalName: "Vikram Stroke Center",
             selectedHospitalEtaMinutes: 7,
           }),
         })
       );
       expect(createRes.status).toBe(201);
+      expect(createRes.headers.get("set-cookie")).toContain("gh_bystander_session=");
       const { bystanderToken } = (await createRes.json()) as {
         bystanderToken: string;
       };
 
-      // 5. Metro General CANNOT read St. Jude's case (403); St. Jude CAN read (200)
       const metroDeny = await handoverOneGet(
         new Request("http://localhost/api/handover/gh-api-1", {
           headers: { Authorization: `Bearer ${metroToken}` },
@@ -584,15 +587,14 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
       );
       expect(metroDeny.status).toBe(403);
 
-      const stJudeAllow = await handoverOneGet(
+      const vikramAllow = await handoverOneGet(
         new Request("http://localhost/api/handover/gh-api-1", {
-          headers: { Authorization: `Bearer ${stJudeToken}` },
+          headers: { Authorization: `Bearer ${vikramToken}` },
         }),
         { params: Promise.resolve({ id: "gh-api-1" }) }
       );
-      expect(stJudeAllow.status).toBe(200);
+      expect(vikramAllow.status).toBe(200);
 
-      // 6. Bystander CANNOT assign ER bay (403)
       const bystanderBayDeny = await handoverPatch(
         new Request("http://localhost/api/handover/gh-api-1", {
           method: "PATCH",
@@ -610,7 +612,6 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
       );
       expect(bystanderBayDeny.status).toBe(403);
 
-      // 7. Bystander reroutes to Metro General -> St. Jude access is immediately REVOKED (403)
       const rerouteRes = await handoverReroutePost(
         new Request("http://localhost/api/handover/gh-api-1/reroute", {
           method: "POST",
@@ -621,7 +622,7 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
           body: JSON.stringify({
             expectedVersion: 1,
             newHospitalId: "hosp-metro-trauma",
-            newHospitalName: "Metro General Level-1",
+            newHospitalName: "Metro Trauma Level-1",
             newHospitalEtaMinutes: 9,
             reason: "Diverted mid-route",
           }),
@@ -630,13 +631,23 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
       );
       expect(rerouteRes.status).toBe(200);
 
-      const stJudeRevoked = await handoverOneGet(
+      const vikramRevoked = await handoverOneGet(
         new Request("http://localhost/api/handover/gh-api-1", {
-          headers: { Authorization: `Bearer ${stJudeToken}` },
+          headers: { Authorization: `Bearer ${vikramToken}` },
         }),
         { params: Promise.resolve({ id: "gh-api-1" }) }
       );
-      expect(stJudeRevoked.status).toBe(403);
+      expect(vikramRevoked.status).toBe(403);
+      const revokedBody = (await vikramRevoked.json()) as {
+        accessRevoked?: boolean;
+        redacted?: boolean;
+        standDownNotice?: string;
+        handover?: unknown;
+      };
+      expect(revokedBody.accessRevoked).toBe(true);
+      expect(revokedBody.redacted).toBe(true);
+      expect(revokedBody.standDownNotice).toContain("release any prepped bay");
+      expect(revokedBody.handover).toBeUndefined();
 
       const metroAllowed = await handoverOneGet(
         new Request("http://localhost/api/handover/gh-api-1", {
@@ -646,7 +657,6 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
       );
       expect(metroAllowed.status).toBe(200);
 
-      // 8. Cancel handover revokes Metro General too
       const cancelRes = await handoverCancelPost(
         new Request("http://localhost/api/handover/gh-api-1/cancel", {
           method: "POST",
@@ -671,7 +681,6 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
       );
       expect(metroAfterCancel.status).toBe(403);
 
-      // 9. Empty triage body cleanly returns 400
       const emptyTriage = await triagePost(
         new Request("http://localhost/api/triage", {
           method: "POST",
@@ -681,7 +690,22 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
       );
       expect(emptyTriage.status).toBe(400);
 
-      // 10. Invalid or future Last Known Well timestamp cleanly returns 400
+      const slightSkewIso = new Date(Date.now() + 2 * 60_000).toISOString();
+      const skewOkRes = await handoverCreatePost(
+        new Request("http://localhost/api/handover", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: "gh-skew-ok",
+            category: "stroke",
+            lastKnownWellTimestamp: slightSkewIso,
+            selectedHospitalId: "hosp-vikram-neuro",
+            selectedHospitalName: "Vikram Stroke Center",
+          }),
+        })
+      );
+      expect(skewOkRes.status).toBe(201);
+
       const futureIso = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
       const futureLkwRes = await handoverCreatePost(
         new Request("http://localhost/api/handover", {
@@ -690,8 +714,8 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
           body: JSON.stringify({
             category: "stroke",
             lastKnownWellTimestamp: futureIso,
-            selectedHospitalId: "hosp-st-jude-stroke",
-            selectedHospitalName: "St. Jude Stroke Center",
+            selectedHospitalId: "hosp-vikram-neuro",
+            selectedHospitalName: "Vikram Stroke Center",
           }),
         })
       );
@@ -704,14 +728,13 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
           body: JSON.stringify({
             category: "stroke",
             lastKnownWellTimestamp: "not-a-timestamp",
-            selectedHospitalId: "hosp-st-jude-stroke",
-            selectedHospitalName: "St. Jude Stroke Center",
+            selectedHospitalId: "hosp-vikram-neuro",
+            selectedHospitalName: "Vikram Stroke Center",
           }),
         })
       );
       expect(badFormatLkwRes.status).toBe(400);
 
-      // 11. Expired handover returns 410 Gone instead of leaking stale links
       const expCreate = createHandover(
         {
           id: "gh-expired-1",
@@ -724,13 +747,12 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
           incidentTranscript: "Stroke",
           completedActions: [],
           medications: [],
-          selectedHospitalId: "hosp-st-jude-stroke",
-          selectedHospitalName: "St. Jude Stroke Center",
+          selectedHospitalId: "hosp-vikram-neuro",
+          selectedHospitalName: "Vikram Stroke Center",
           selectedHospitalEtaMinutes: 7,
         },
         process.env.GOLDENHOUR_STORE_PATH
       );
-      // Force expiration directly in the test file store
       const rawStore = JSON.parse(
         fs.readFileSync(process.env.GOLDENHOUR_STORE_PATH!, "utf-8")
       ) as Array<Record<string, unknown>>;
@@ -744,13 +766,12 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
 
       const expiredGetRes = await handoverOneGet(
         new Request(`http://localhost/api/handover/${expCreate.id}`, {
-          headers: { Authorization: `Bearer ${stJudeToken}` },
+          headers: { Authorization: `Bearer ${vikramToken}` },
         }),
         { params: Promise.resolve({ id: expCreate.id }) }
       );
       expect(expiredGetRes.status).toBe(410);
 
-      // 12. Simulated Gemini network outage falls back cleanly to offline deterministic extraction
       const prevKey = process.env.GEMINI_API_KEY;
       const origFetch = globalThis.fetch;
       process.env.GEMINI_API_KEY = "test-simulated-key";
@@ -781,7 +802,6 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
         else process.env.GEMINI_API_KEY = prevKey;
       }
 
-      // 13. Medication scan route enforces 5 MB payload limit (413) & image MIME check (400)
       const hugePayload = await scanMedPost(
         new Request("http://localhost/api/scan-medication", {
           method: "POST",
@@ -806,7 +826,6 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
       );
       expect(badMime.status).toBe(400);
 
-      // 14. ER staff can mark patient arrived on assigned case; bystander cannot (403)
       const arriveCreate = await handoverCreatePost(
         new Request("http://localhost/api/handover", {
           method: "POST",
@@ -814,8 +833,8 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
           body: JSON.stringify({
             id: "gh-arr-1",
             category: "stroke",
-            selectedHospitalId: "hosp-st-jude-stroke",
-            selectedHospitalName: "St. Jude Stroke Center",
+            selectedHospitalId: "hosp-vikram-neuro",
+            selectedHospitalName: "Vikram Stroke Center",
           }),
         })
       );
@@ -842,7 +861,7 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${stJudeToken}`,
+            Authorization: `Bearer ${vikramToken}`,
           },
           body: JSON.stringify({
             expectedVersion: 1,
@@ -860,7 +879,31 @@ describe("5. API Integration, Access Control, Revocation & Error Handling", () =
       expect(arrivedData.handover.auditLog.some((a) => a.action === "patient_arrived")).toBe(
         true
       );
+
+      let hit429 = false;
+      for (let i = 0; i < 32; i += 1) {
+        const res = await handoverCreatePost(
+          new Request("http://localhost/api/handover", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "cf-connecting-ip": "203.0.113.99",
+            },
+            body: JSON.stringify({
+              category: "stroke",
+              selectedHospitalId: "hosp-vikram-neuro",
+              selectedHospitalName: "Vikram Stroke Center",
+            }),
+          })
+        );
+        if (res.status === 429) {
+          hit429 = true;
+          break;
+        }
+      }
+      expect(hit429).toBe(true);
     } finally {
+      clearRateLimitBuckets();
       if (prevStoreEnv === undefined) {
         delete process.env.GOLDENHOUR_STORE_PATH;
       } else {

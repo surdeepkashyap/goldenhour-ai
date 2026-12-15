@@ -5,7 +5,7 @@ export const DEMO_SCENARIOS: DemoScenario[] = [
     id: "stroke-apixaban",
     title: "1. Acute Stroke + Apixaban Exposure",
     subtitle:
-      "72M, noticed 20m ago (LKW to be confirmed), Apixaban exposure — bypasses clinic & Mercy (no stroke CT)",
+      "72M, noticed 20m ago (LKW to be confirmed), Apixaban exposure — excludes clinic & Kaveri Community (no stroke CT)",
     badge: "NEURO / SIMULATED",
     category: "stroke",
     incidentText:
@@ -15,9 +15,9 @@ export const DEMO_SCENARIOS: DemoScenario[] = [
     lastKnownWellStatus: "to_be_confirmed",
     timelineSource: "family_reported",
     location: {
-      lat: 37.7755,
-      lng: -122.4235,
-      label: "Oakridge Residential District (Demo)",
+      lat: 12.9716,
+      lng: 77.5946,
+      label: "Central Bengaluru Demo Sector (Simulated)",
     },
     sampleMedCardId: "sample-apixaban",
     fastCheck: {
@@ -35,15 +35,15 @@ export const DEMO_SCENARIOS: DemoScenario[] = [
     badge: "TRAUMA / SIMULATED",
     category: "trauma",
     incidentText:
-      "Motorcycle crash on the highway 12 minutes ago. 34-year-old male has deep thigh laceration with heavy bleeding. Medical alert card shows Penicillin allergy and Clopidogrel.",
+      "Motorcycle crash on the ring road highway 12 minutes ago. 34-year-old male has deep thigh laceration with heavy bleeding. Medical alert card shows Penicillin allergy and Clopidogrel.",
     discoveryMinutesAgo: 12,
     lastKnownWellMinutesAgo: 12,
     lastKnownWellStatus: "confirmed",
     timelineSource: "bystander_witnessed",
     location: {
-      lat: 37.774,
-      lng: -122.419,
-      label: "Expressway Mile 14 (Demo)",
+      lat: 12.968,
+      lng: 77.601,
+      label: "Ring Road Expressway KM 14 (Simulated)",
     },
     sampleMedCardId: "sample-penicillin-id",
     preCompletedStepCount: 2,
@@ -52,19 +52,19 @@ export const DEMO_SCENARIOS: DemoScenario[] = [
     id: "rural-snakebite",
     title: "3. Rural Snakebite Emergency",
     subtitle:
-      "41F ankle bite on trail (25m ago) — WHO splint/no-tourniquet guidance & verified antivenom capacity routing",
+      "41F ankle bite on rural trail (25m ago) — WHO splint guidance, excludes unstocked PHC (9m) -> ~60m antivenom referral hub",
     badge: "ANTIVENOM / SIMULATED",
     category: "snakebite",
     incidentText:
-      "My wife 41F was bitten by a snake on her right ankle on the trail 25 minutes ago. Swelling is spreading. Should I tie a tourniquet? Closest clinic is Pinehurst post.",
+      "My wife 41F was bitten by a snake on her right ankle on the Devanahalli rural trail 25 minutes ago. Swelling is spreading. Should I tie a tourniquet? Closest post is Devanahalli PHC.",
     discoveryMinutesAgo: 25,
     lastKnownWellMinutesAgo: 25,
     lastKnownWellStatus: "confirmed",
     timelineSource: "bystander_witnessed",
     location: {
-      lat: 37.824,
-      lng: -122.478,
-      label: "Pinehurst Ridge Trailhead (Demo)",
+      lat: 13.275,
+      lng: 77.72,
+      label: "Devanahalli Rural Trailhead (Simulated ~27 km from Hub)",
     },
     sampleMedCardId: "sample-warfarin-metformin",
     preCompletedStepCount: 2,

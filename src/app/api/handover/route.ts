@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  BYSTANDER_SESSION_COOKIE_NAME,
   authenticateRequest,
   filterHandoversForSession,
   issueSignedToken,
@@ -11,6 +12,7 @@ import {
   type CreateHandoverInput,
 } from "@/lib/handover-store";
 import { normalizeEmergencyCategory } from "@/lib/protocols";
+import { checkRateLimit, getClientIpKey } from "@/lib/rate-limit";
 
 export async function GET(request: Request) {
   const session = await authenticateRequest(request);
@@ -36,6 +38,25 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const rl = checkRateLimit({
+      scope: "handover-create",
+      key: getClientIpKey(request),
+      maxRequests: 30,
+      windowMs: 60_000,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            "Rate limit reached on public handover submission. Call 112 immediately for emergencies.",
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rl.retryAfterSeconds) },
+        }
+      );
+    }
+
     const body = (await request.json()) as Partial<CreateHandoverInput> & {
       onsetTimestamp?: string;
       consciousness?: string;
@@ -117,10 +138,17 @@ export async function POST(request: Request) {
       caseId: handover.id,
     });
 
-    return NextResponse.json(
+    const response = NextResponse.json(
       { handover, bystanderToken },
       { status: 201 }
     );
+    response.cookies.set(BYSTANDER_SESSION_COOKIE_NAME, bystanderToken, {
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/api/",
+      maxAge: 12 * 60 * 60,
+    });
+    return response;
   } catch {
     return NextResponse.json(
       { error: "Failed to create handover brief." },

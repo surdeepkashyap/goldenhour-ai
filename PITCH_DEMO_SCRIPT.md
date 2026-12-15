@@ -1,32 +1,27 @@
-# GoldenHour — 60-Second Live Hackathon Demo Script
+# GoldenHour — 60-to-90-Second Live Pitch Demo Script
 
-> **Setup before stepping on stage:** Open `http://localhost:3000/demo` in full-screen dark mode. Keep the collapsible **Demo Scenarios** bar expanded.
+> **Setup before going on stage:** Open `http://localhost:3000/demo` (or your running server URL). Keep the Emergency Number Region set cleanly (`India 112`), and explain upfront that **hospital facilities and ETAs are simulated demonstration fixtures** and **protocols are pending clinician review**.
 
 ---
 
-### 0:00 – 0:10 | The Hook
-> *"Every year, thousands of stroke and trauma patients lose their Golden Hour not to traffic—but because panicked families rush to the nearest clinic that lacks a CT scanner or blood bank, and arrive at the ER with zero advance warning. Meet **GoldenHour**."*
+## 0:00 – 0:15 | Frame the Problem & Safety Architecture
+- Point to the red emergency escalation bar at the top:
+  *"Notice three things right away: GoldenHour does NOT diagnose patients or auto-dial dispatch—it gives user-confirmed calling (`112` India primary, switchable to `108` ambulance or `911`), runs on **deterministic TypeScript clinical rules** (never LLM hallucinations), and separates **Simulated Hospitals** cleanly from live ER systems."*
 
-### 0:10 – 0:25 | Load Scenario 1: Acute Stroke + Anticoagulant Trap
-- **Click:** `1. Acute Stroke + Anticoagulant Trap` in the **Demo Scenarios** bar.
-- **Point to the left pane (Bystander Mobile View):**
-  - Show the live **Last Known Well** stopwatch (`20 min elapsed — 250 min left in 4.5-Hr Thrombolysis Window`).
-  - Point to the deterministic **Do NOT Do** crimson banner: *"Do NOT give Aspirin or water until CT rules out brain bleeding."*
-  - Point to the scanned **Eliquis (Apixaban)** strip triggering the **CRITICAL Anticoagulant Alert** (*"Major bleeding / thrombolysis contraindication flag for ER Stroke Team"*).
+## 0:15 – 0:35 | Scenario 1: Stroke + Apixaban Trap (Left Pane)
+1. Click **`1. Acute Stroke + Apixaban Exposure`** in the Demo Scenarios bar.
+2. Point to the timeline card:
+   *"Critical safety detail: we separate **Symptom Discovery (`20 min ago`)** from **Last Known Well (`to_be_confirmed`)** with caller source tracking—because assuming discovery equals onset can mislead stroke clinicians."*
+3. Scroll briefly to Section 2 (`Pending Clinician Review` + `SHA-256` integrity hash separated cleanly) and the **"Do NOT Do"** box (*withhold food/fluids/aspirin until swallowing and brain imaging assessment*).
+4. Show Section 3 (Medications):
+   *"ELIQUIS (Apixaban) doesn't say 'blocked from thrombolysis'—our software isn't a doctor. Instead it preserves provenance + last-dose window and pins an **urgent clinician review request**."*
+5. Show Section 4 (Facility Matching + Area/GPS controls):
+   *"Oakridge (3m) and Mercy (5m) are excluded for lacking Operational Brain CT; Bayview (8m) is excluded for rejecting transfers. St. Jude Stroke Center (7m simulated) is matched with verification timestamps."*
 
-### 0:25 – 0:40 | Capability-Aware Routing (The "Aha!" Moment)
-- **Scroll slightly in the left pane to Section 4 (Hospital Routing):**
-  - Point to the map and contrast card:
-    - **Oakridge Urgent Clinic (3 min away) -> BYPASSED:** *"Missing required 24/7 Stroke CT + IV Thrombolysis."*
-    - **St. Jude Comprehensive Stroke Center (9 min away) -> RECOMMENDED:** *"24/7 Stroke CT + IV Thrombolysis Ready, 4 ICU beds."*
-  - *"GoldenHour saves the 30-minute turn-away trap by routing to capability, not just proximity."*
-
-### 0:40 – 0:55 | Live Real-Time ER Handover & Bidirectional Sync
-- **Click:** `Transmit Pre-Arrival Brief to St. Jude Stroke Center` at the bottom of the left pane.
-- **Point to the right pane (ER Receiving Console):**
-  - Within <500ms via SSE, the **ATMIST Brief** and pinned **CRITICAL Apixaban Alert** appear with an audio chime and live arrival ETA countdown.
-- **Click in the right pane:** `Acknowledge & Assign Bay` (`Stroke CT Bay 2`) and `Alert Specialist Team` (`Acute Stroke & Neuro-IR Team`).
-- **Point back to the left pane:** The bystander immediately sees: *"Acknowledged by St. Jude Stroke Center — Stroke CT Bay 2 Prepped • Team Alerted."*
-
-### 0:55 – 1:00 | Close
-> *"Zero medical diagnosis, 100% deterministic clinical guardrails, dual-engine AI with offline resilience, and sub-second ER coordination when every minute is brain or heart muscle. Thank you."*
+## 0:35 – 0:55 | Live Authenticated Handover, Bay Assignment & Arrival (Split Sync)
+1. Click **`Unlock ER Console (Demo Scope)`** on the right pane (authenticating an HMAC-SHA256 ER session + SSE stream—without login, ER data stays blocked at `HTTP 401`).
+2. Click **`Transmit STROKE_BRIEF Brief to St. Jude Stroke Center`** on the left pane.
+   *"Instead of forcing stroke into a generic trauma card, GoldenHour emits a **`STROKE_BRIEF`**. It hits `St. Jude`'s queue instantaneously over SSE."*
+3. On the right ER Console, click **`Acknowledge & Assign Bay`** (`Stroke CT Bay 2`):
+   *"Watch the bystander phone on the left immediately confirm **`Stroke CT Bay 2 Prepped` at `v2`**—version-checked (`expectedVersion`), idempotent, and backed by an immutable audit trail."*
+4. Optionally click **`Patient Arrived`** (`v3`) and toggle the **`Arrived`** queue filter pill—or switch to `/` -> **`Cardiac Arrest (CPR)`** to show the **`100–120 compressions/min`** Web Audio pacing aid and **`Copy Brief`** offline fallback!

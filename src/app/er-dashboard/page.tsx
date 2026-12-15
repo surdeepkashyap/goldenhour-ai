@@ -1,8 +1,8 @@
 import { Suspense } from "react";
 import { cookies } from "next/headers";
 import { connection } from "next/server";
-import { TopNav } from "@/components/TopNav";
-import { ErDashboard, type ErSessionInfo } from "@/components/ErDashboard";
+import { type ErSessionInfo } from "@/components/ErDashboard";
+import { ErDashboardShell } from "@/components/ErDashboardShell";
 import { getAiModeAsync, getServerTimestampMs } from "@/lib/ai-parser";
 import {
   ER_SESSION_COOKIE_NAME,
@@ -32,16 +32,12 @@ async function ErDashboardContent() {
   const initialTimestampMs = getServerTimestampMs();
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#070b14]">
-      <TopNav aiMode={aiMode} />
-      <main className="flex-1 pb-10">
-        <ErDashboard
-          initialHandovers={initialHandovers}
-          initialTimestampMs={initialTimestampMs}
-          initialSession={initialSession}
-        />
-      </main>
-    </div>
+    <ErDashboardShell
+      aiMode={aiMode}
+      initialHandovers={initialHandovers}
+      initialTimestampMs={initialTimestampMs}
+      initialSession={initialSession}
+    />
   );
 }
 

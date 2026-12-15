@@ -137,18 +137,21 @@ export function RoutingMap({
 
         const reasonHtml = isBypassed
           ? `<div style="color:#fbbf24;margin-top:4px;">BYPASSED: ${ev.bypassReasons.join("; ")}</div>`
-          : `<div style="color:#34d399;margin-top:4px;">MATCHED • ${ev.hospital.icuBedsAvailable} ICU beds</div>`;
+          : `<div style="color:#34d399;margin-top:4px;">SIMULATED MATCH • ${ev.hospital.icuBedsAvailable} ICU beds</div>`;
 
         marker.bindPopup(
-          `<strong>${ev.hospital.shortName}</strong><br/>ETA: ${ev.etaMinutes} min (${ev.distanceKm} km)${reasonHtml}`
+          `<strong>${ev.hospital.shortName} (Simulated)</strong><br/>Est: ${ev.etaMinutes} min (${ev.distanceKm} km)${reasonHtml}`
         );
 
-        if (isSelected || isRecommended || routing.bypassedCloser.some((b) => b.hospital.id === ev.hospital.id)) {
+        if (
+          isSelected ||
+          isRecommended ||
+          routing.bypassedCloser.some((b) => b.hospital.id === ev.hospital.id)
+        ) {
           boundsPoints.push([ev.hospital.lat, ev.hospital.lng]);
         }
       });
 
-      // Route polyline to selected/recommended capable hospital
       if (selectedHospital && selectedHospital.status !== "BYPASSED") {
         L.polyline(
           [
@@ -176,7 +179,6 @@ export function RoutingMap({
     };
   }, [routing, selectedHospital, useSvgFallback, onSelectHospital]);
 
-  // Cleanup map instance on unmount or fallback toggle
   useEffect(() => {
     if (useSvgFallback && leafletMapRef.current) {
       leafletMapRef.current.remove();
@@ -193,7 +195,6 @@ export function RoutingMap({
     };
   }, []);
 
-  // Normalized coordinates for SVG tactical radar fallback
   const svgPoints = useMemo(() => {
     const allCoords = [
       { lat: routing.bystanderLocation.lat, lng: routing.bystanderLocation.lng },
@@ -230,12 +231,12 @@ export function RoutingMap({
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-950/90 overflow-hidden">
-      <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2 text-xs">
-        <div className="flex items-center gap-2 text-slate-300">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-slate-300">
           <Navigation className="h-3.5 w-3.5 text-emerald-400" />
-          <span className="font-semibold">Capability Route Map</span>
-          <span className="text-slate-500 hidden sm:inline">
-            • {routing.bystanderLocation.label}
+          <span className="font-semibold">Facility Comparison Map</span>
+          <span className="rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+            SIMULATED DEMO DATA
           </span>
         </div>
         <button
@@ -243,25 +244,26 @@ export function RoutingMap({
           onClick={() => setUseSvgFallback((v) => !v)}
           className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-800"
         >
-          {useSvgFallback ? "Try Street Tiles" : "Offline Tactical Map"}
+          {useSvgFallback ? "Try OpenStreetMap Tiles" : "Static Radar View"}
         </button>
       </div>
 
       {useSvgFallback ? (
         <div className="relative h-64 w-full bg-[#09101d]">
-          {tileErrors >= 3 && (
-            <div className="absolute right-2 top-2 z-10 inline-flex items-center gap-1 rounded-full bg-slate-900/90 border border-slate-700 px-2 py-0.5 text-[10px] text-amber-300">
-              <WifiOff className="h-3 w-3" />
-              <span>Offline Tactical Radar</span>
-            </div>
-          )}
+          <div className="absolute left-2 top-2 z-10 inline-flex items-center gap-1 rounded-full bg-slate-900/95 border border-slate-700 px-2.5 py-0.5 text-[10px] text-amber-300">
+            <WifiOff className="h-3 w-3" />
+            <span>
+              {tileErrors >= 3
+                ? "Tiles Offline — Static Visualization Only (Not Turn-by-Turn Navigation)"
+                : "Static Visualization Only (Not Turn-by-Turn Navigation)"}
+            </span>
+          </div>
           <svg
             viewBox="0 0 600 260"
             className="h-full w-full"
             role="img"
-            aria-label="Capability-aware hospital routing map"
+            aria-label="Simulated hospital capability routing visualization"
           >
-            {/* Subtle radar grid */}
             <defs>
               <pattern
                 id="gh-grid"
@@ -279,7 +281,6 @@ export function RoutingMap({
             </defs>
             <rect width="600" height="260" fill="url(#gh-grid)" />
 
-            {/* Route line to selected hospital */}
             {selectedHospital &&
               (() => {
                 const target = svgPoints.hospitals.find(
@@ -299,7 +300,6 @@ export function RoutingMap({
                 );
               })()}
 
-            {/* Bypassed dashed warning lines */}
             {routing.bypassedCloser.map((b) => {
               const target = svgPoints.hospitals.find(
                 (h) => h.ev.hospital.id === b.hospital.id
@@ -319,7 +319,6 @@ export function RoutingMap({
               );
             })}
 
-            {/* Hospital Nodes */}
             {svgPoints.hospitals.map(({ ev, pos }) => {
               const isSelected = selectedHospital?.hospital.id === ev.hospital.id;
               const isBypassed = ev.status === "BYPASSED";
@@ -357,7 +356,6 @@ export function RoutingMap({
               );
             })}
 
-            {/* Bystander Pin */}
             <g transform={`translate(${svgPoints.bystander.x}, ${svgPoints.bystander.y})`}>
               <circle r="14" fill="rgba(56, 189, 248, 0.2)" />
               <circle r="7" fill="#38bdf8" stroke="#ffffff" strokeWidth="2.5" />
@@ -368,7 +366,7 @@ export function RoutingMap({
                 fontSize="10"
                 fontWeight="700"
               >
-                PATIENT
+                INCIDENT
               </text>
             </g>
           </svg>
@@ -377,19 +375,18 @@ export function RoutingMap({
         <div ref={mapContainerRef} className="h-64 w-full z-0" />
       )}
 
-      {/* Legend */}
       <div className="flex flex-wrap items-center gap-4 border-t border-slate-800 bg-slate-900/70 px-3 py-2 text-[11px] text-slate-300">
         <span className="inline-flex items-center gap-1.5">
           <MapPin className="h-3.5 w-3.5 text-sky-400" />
-          Patient Location
+          Location ({routing.bystanderLocation.source.replace("_", " ")})
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
-          Capable Matched Hospital
+          Simulated Capable Match
         </span>
         <span className="inline-flex items-center gap-1.5 text-amber-300">
           <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
-          Bypassed (Missing Critical Capability)
+          Excluded / Bypassed
         </span>
       </div>
     </div>

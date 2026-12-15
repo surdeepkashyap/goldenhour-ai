@@ -1,9 +1,9 @@
-import { bindings, defineConfig, defineWorker } from "cf/config";
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
 
 export default defineConfig({
   worker: defineWorker({
     name: "golden",
-    entrypoint: "vinext/server/fetch-handler",
+    entrypoint: "./src/worker.ts",
     compatibilityDate: "2026-12-14",
     observability: {
       enabled: true,
@@ -15,6 +15,9 @@ export default defineConfig({
       htmlHandling: "none",
       notFoundHandling: "none",
       runWorkerFirst: ["/*", "!/_next/static/*", "!/*/_next/static/*"],
+    },
+    exports: {
+      HandoverCoordinatorDO: exports.durableObject({ storage: "sqlite" }),
     },
     env: {
       ASSETS: bindings.assets(),

@@ -27,7 +27,7 @@ export default function HomePage() {
     <Suspense
       fallback={
         <div className="min-h-screen bg-[#070b14] text-slate-300 flex items-center justify-center text-sm">
-          Loading GoldenHour Field Co-Pilot...
+          Loading GoldenHour Emergency Co-Pilot...
         </div>
       }
     >

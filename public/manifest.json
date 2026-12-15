@@ -1,0 +1,16 @@
+{
+  "name": "GoldenHour Emergency Coordination Co-Pilot",
+  "short_name": "GoldenHour",
+  "description": "Non-diagnostic emergency coordination, harm-minimizing first-aid guidance, and pre-arrival hospital handover co-pilot.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

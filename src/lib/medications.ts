@@ -1,9 +1,19 @@
 import type {
   EmergencyCategory,
   HazardAlert,
+  LastDoseWindow,
   MedicationItem,
+  MedicationProvenance,
   SampleMedicationCard,
 } from "./types";
+
+export const LAST_DOSE_LABELS: Record<LastDoseWindow, string> = {
+  within_4h: "Within 4 hours",
+  "4_to_12h": "4–12 hours ago",
+  "12_to_24h": "12–24 hours ago",
+  over_24h: "Over 24 hours ago",
+  unknown: "Time unknown",
+};
 
 export const KNOWN_MEDICATIONS: Array<{
   id: string;
@@ -19,7 +29,7 @@ export const KNOWN_MEDICATIONS: Array<{
     name: "Eliquis (Apixaban)",
     genericName: "Apixaban",
     drugClass: "anticoagulant",
-    defaultDosage: "5 mg BID",
+    defaultDosage: "5 mg",
   },
   {
     id: "warfarin",
@@ -27,7 +37,7 @@ export const KNOWN_MEDICATIONS: Array<{
     name: "Coumadin (Warfarin)",
     genericName: "Warfarin",
     drugClass: "anticoagulant",
-    defaultDosage: "5 mg daily",
+    defaultDosage: "5 mg",
   },
   {
     id: "rivaroxaban",
@@ -35,7 +45,15 @@ export const KNOWN_MEDICATIONS: Array<{
     name: "Xarelto (Rivaroxaban)",
     genericName: "Rivaroxaban",
     drugClass: "anticoagulant",
-    defaultDosage: "20 mg daily",
+    defaultDosage: "20 mg",
+  },
+  {
+    id: "dabigatran",
+    aliases: ["dabigatran", "pradaxa"],
+    name: "Pradaxa (Dabigatran)",
+    genericName: "Dabigatran",
+    drugClass: "anticoagulant",
+    defaultDosage: "150 mg",
   },
   {
     id: "clopidogrel",
@@ -43,7 +61,7 @@ export const KNOWN_MEDICATIONS: Array<{
     name: "Plavix (Clopidogrel)",
     genericName: "Clopidogrel",
     drugClass: "antiplatelet",
-    defaultDosage: "75 mg daily",
+    defaultDosage: "75 mg",
   },
   {
     id: "aspirin",
@@ -51,7 +69,7 @@ export const KNOWN_MEDICATIONS: Array<{
     name: "Aspirin (ASA)",
     genericName: "Acetylsalicylic Acid",
     drugClass: "antiplatelet",
-    defaultDosage: "81 mg daily",
+    defaultDosage: "75–81 mg",
   },
   {
     id: "metformin",
@@ -59,7 +77,7 @@ export const KNOWN_MEDICATIONS: Array<{
     name: "Metformin",
     genericName: "Metformin HCl",
     drugClass: "antidiabetic",
-    defaultDosage: "500 mg BID",
+    defaultDosage: "500 mg",
   },
   {
     id: "insulin",
@@ -74,7 +92,7 @@ export const KNOWN_MEDICATIONS: Array<{
     name: "Lisinopril",
     genericName: "Lisinopril",
     drugClass: "antihypertensive",
-    defaultDosage: "10 mg daily",
+    defaultDosage: "10 mg",
   },
   {
     id: "penicillin_allergy",
@@ -87,7 +105,7 @@ export const KNOWN_MEDICATIONS: Array<{
     id: "peanut_allergy",
     aliases: ["peanut", "tree nut", "nut allergy"],
     name: "Severe Peanut / Nut Allergy",
-    genericName: "Anaphylaxis Trigger: Peanut",
+    genericName: "Allergy Trigger: Peanut / Tree Nut",
     drugClass: "allergy",
   },
 ];
@@ -95,26 +113,28 @@ export const KNOWN_MEDICATIONS: Array<{
 export const SAMPLE_MEDICATION_CARDS: SampleMedicationCard[] = [
   {
     id: "sample-apixaban",
-    label: "Eliquis 5 mg Blister Pack",
-    subtitle: "Apixaban (Factor Xa Anticoagulant)",
-    badge: "HIGH STROKE / BLEED RISK",
-    rawTextHint: "ELIQUIS apixaban 5 mg tablets twice daily - Bristol Myers Squibb",
+    label: "Sample: Eliquis 5 mg Pack",
+    subtitle: "Apixaban (Oral Anticoagulant)",
+    badge: "SAMPLE CARD • ANTICOAGULANT",
+    rawTextHint: "ELIQUIS apixaban 5 mg tablets twice daily",
     detectedItems: [
       {
         id: "apixaban",
         name: "Eliquis (Apixaban)",
         genericName: "Apixaban",
         drugClass: "anticoagulant",
-        dosage: "5 mg BID",
+        dosage: "5 mg",
+        lastDoseWindow: "unknown",
         source: "sample_card",
+        confirmedByUser: false,
       },
     ],
   },
   {
     id: "sample-warfarin-metformin",
-    label: "Coumadin + Metformin Strip",
+    label: "Sample: Coumadin + Metformin",
     subtitle: "Warfarin 5mg + Metformin 500mg",
-    badge: "ANTICOAGULANT + CONTRAST FLAG",
+    badge: "SAMPLE CARD • ANTICOAGULANT",
     rawTextHint: "COUMADIN Warfarin Sodium 5 mg + Metformin HCl 500 mg",
     detectedItems: [
       {
@@ -122,24 +142,28 @@ export const SAMPLE_MEDICATION_CARDS: SampleMedicationCard[] = [
         name: "Coumadin (Warfarin)",
         genericName: "Warfarin",
         drugClass: "anticoagulant",
-        dosage: "5 mg daily",
+        dosage: "5 mg",
+        lastDoseWindow: "unknown",
         source: "sample_card",
+        confirmedByUser: false,
       },
       {
         id: "metformin",
         name: "Metformin",
         genericName: "Metformin HCl",
         drugClass: "antidiabetic",
-        dosage: "500 mg BID",
+        dosage: "500 mg",
+        lastDoseWindow: "unknown",
         source: "sample_card",
+        confirmedByUser: false,
       },
     ],
   },
   {
     id: "sample-penicillin-id",
-    label: "Wallet Medical ID Card",
+    label: "Sample: Medical Alert ID",
     subtitle: "Penicillin Allergy + Clopidogrel 75mg",
-    badge: "ALLERGY + ANTIPLATELET",
+    badge: "SAMPLE CARD • ALLERGY + ANTIPLATELET",
     rawTextHint: "MEDICAL ALERT: SEVERE PENICILLIN ALLERGY | DAILY MEDS: CLOPIDOGREL 75MG",
     detectedItems: [
       {
@@ -148,14 +172,17 @@ export const SAMPLE_MEDICATION_CARDS: SampleMedicationCard[] = [
         genericName: "Penicillin / Beta-Lactam Allergy",
         drugClass: "allergy",
         source: "sample_card",
+        confirmedByUser: false,
       },
       {
         id: "clopidogrel",
         name: "Plavix (Clopidogrel)",
         genericName: "Clopidogrel",
         drugClass: "antiplatelet",
-        dosage: "75 mg daily",
+        dosage: "75 mg",
+        lastDoseWindow: "unknown",
         source: "sample_card",
+        confirmedByUser: false,
       },
     ],
   },
@@ -163,9 +190,10 @@ export const SAMPLE_MEDICATION_CARDS: SampleMedicationCard[] = [
 
 export function matchMedicationsFromText(
   text: string,
-  source: MedicationItem["source"] = "voice_text"
+  source: MedicationProvenance = "voice_parsed_unconfirmed"
 ): MedicationItem[] {
-  const lower = text.toLowerCase();
+  const lower = text.toLowerCase().trim();
+  if (!lower) return [];
   const found: MedicationItem[] = [];
 
   for (const med of KNOWN_MEDICATIONS) {
@@ -176,33 +204,124 @@ export function matchMedicationsFromText(
         genericName: med.genericName,
         drugClass: med.drugClass,
         dosage: med.defaultDosage,
+        lastDoseWindow: med.drugClass === "allergy" ? undefined : "unknown",
         source,
+        confirmedByUser: source === "user_confirmed" || source === "manual_entry",
       });
     }
   }
+
   return found;
+}
+
+export function createCustomMedicationItem(params: {
+  label: string;
+  isAllergy?: boolean;
+  lastDoseWindow?: LastDoseWindow;
+}): MedicationItem[] {
+  const trimmed = params.label.trim();
+  if (!trimmed) return [];
+
+  const matched = matchMedicationsFromText(trimmed, "manual_entry");
+  if (matched.length > 0) {
+    return matched.map((m) => ({
+      ...m,
+      lastDoseWindow:
+        m.drugClass === "allergy"
+          ? undefined
+          : params.lastDoseWindow ?? m.lastDoseWindow ?? "unknown",
+      confirmedByUser: true,
+    }));
+  }
+
+  const slug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40);
+  const looksLikeAllergy =
+    params.isAllergy || /\ballerg/i.test(trimmed);
+
+  return [
+    {
+      id: `custom-${slug || "med"}`,
+      name: trimmed,
+      genericName: trimmed,
+      drugClass: looksLikeAllergy ? "allergy" : "other",
+      lastDoseWindow: looksLikeAllergy
+        ? undefined
+        : params.lastDoseWindow ?? "unknown",
+      source: "manual_entry",
+      confirmedByUser: true,
+    },
+  ];
+}
+
+export function reconcileMedications(
+  existing: MedicationItem[],
+  incoming: MedicationItem[]
+): {
+  merged: MedicationItem[];
+  conflictNote?: string;
+} {
+  const map = new Map<string, MedicationItem>();
+  const conflicts: string[] = [];
+
+  for (const item of existing) {
+    map.set(item.genericName.toLowerCase(), item);
+  }
+
+  for (const item of incoming) {
+    const key = item.genericName.toLowerCase();
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, item);
+      continue;
+    }
+
+    const doseMismatch =
+      prev.lastDoseWindow &&
+      item.lastDoseWindow &&
+      prev.lastDoseWindow !== "unknown" &&
+      item.lastDoseWindow !== "unknown" &&
+      prev.lastDoseWindow !== item.lastDoseWindow;
+
+    const dosageMismatch =
+      prev.dosage &&
+      item.dosage &&
+      prev.dosage.toLowerCase() !== item.dosage.toLowerCase();
+
+    if (doseMismatch || dosageMismatch) {
+      conflicts.push(
+        `Conflicting ${prev.genericName} details preserved for clinician review (${prev.lastDoseWindow ?? prev.dosage} vs ${item.lastDoseWindow ?? item.dosage}).`
+      );
+    }
+
+    // Preserve confirmed status or explicit manual updates without discarding prior detail silently
+    map.set(key, {
+      ...prev,
+      ...item,
+      confirmedByUser: Boolean(prev.confirmedByUser || item.confirmedByUser),
+      lastDoseWindow:
+        item.lastDoseWindow && item.lastDoseWindow !== "unknown"
+          ? item.lastDoseWindow
+          : prev.lastDoseWindow,
+    });
+  }
+
+  return {
+    merged: Array.from(map.values()),
+    conflictNote: conflicts.length > 0 ? conflicts.join(" ") : undefined,
+  };
 }
 
 export function mergeMedications(
   existing: MedicationItem[],
   incoming: MedicationItem[]
 ): MedicationItem[] {
-  const map = new Map<string, MedicationItem>();
-  for (const item of existing) {
-    map.set(item.genericName.toLowerCase(), item);
-  }
-  for (const item of incoming) {
-    const key = item.genericName.toLowerCase();
-    if (!map.has(key)) {
-      map.set(key, item);
-    }
-  }
-  return Array.from(map.values());
+  return reconcileMedications(existing, incoming).merged;
 }
 
 /**
- * Deterministic Clinical Hazard Rules Engine.
- * Evaluates scanned/entered medications & allergies against the active emergency category.
+ * Deterministic Medication-History Alert Rules.
+ * Surface exposure context and request clinician review — NEVER automatically
+ * determine treatment contraindications or prescribe emergency interventions.
  */
 export function evaluateMedicationHazards(
   category: EmergencyCategory,
@@ -211,78 +330,48 @@ export function evaluateMedicationHazards(
   const alerts: HazardAlert[] = [];
 
   for (const med of medications) {
-    const isAnticoagulant = med.drugClass === "anticoagulant";
-    const isAntiplatelet = med.drugClass === "antiplatelet";
+    const doseLabel = med.lastDoseWindow
+      ? ` (Last dose: ${LAST_DOSE_LABELS[med.lastDoseWindow]})`
+      : "";
+    const confirmTag =
+      med.confirmedByUser === false ? " [Unconfirmed bystander/sample entry]" : "";
 
-    if (isAnticoagulant && category === "stroke") {
-      alerts.push({
-        id: `hazard-${med.id}-stroke`,
-        severity: "CRITICAL",
-        medicationName: med.name,
-        genericName: med.genericName,
-        title: `CRITICAL: Patient takes ${med.genericName} (Anticoagulant)`,
-        detail:
-          "Major intracranial hemorrhage risk & IV thrombolysis (tPA/tenecteplase) contraindication flag until emergency head CT & coagulation labs/last-dose time are verified.",
-        erActionRequired:
-          "Immediate STAT Non-Contrast Head CT, verify last dose time, alert Stroke Team for reversal agent readiness if hemorrhagic.",
-      });
-    } else if (isAnticoagulant && category === "trauma") {
-      alerts.push({
-        id: `hazard-${med.id}-trauma`,
-        severity: "CRITICAL",
-        medicationName: med.name,
-        genericName: med.genericName,
-        title: `CRITICAL: Anticoagulated Trauma Patient (${med.genericName})`,
-        detail:
-          "High risk of rapid uncontrolled hemorrhage and delayed occult internal/cranial bleeding even after moderate impact.",
-        erActionRequired:
-          "Activate Massive Transfusion / Type & Crossmatch early; prepare targeted reversal protocol.",
-      });
-    } else if (isAnticoagulant && category === "snakebite") {
-      alerts.push({
-        id: `hazard-${med.id}-snakebite`,
-        severity: "CRITICAL",
-        medicationName: med.name,
-        genericName: med.genericName,
-        title: `CRITICAL: ${med.genericName} + Potential Venom Coagulopathy`,
-        detail:
-          "Baseline oral anticoagulation severely compounds hemotoxic snakebite bleeding risk.",
-        erActionRequired:
-          "Priority coagulation panel (PT/INR, fibrinogen) on arrival; ready polyvalent antivenom & blood products.",
-      });
-    } else if (isAnticoagulant) {
-      alerts.push({
-        id: `hazard-${med.id}-general`,
-        severity: "HIGH",
-        medicationName: med.name,
-        genericName: med.genericName,
-        title: `HIGH ALERT: Active Anticoagulant (${med.genericName})`,
-        detail:
-          "Patient is on systemic anticoagulation — heightened bleeding risk during invasive procedures.",
-        erActionRequired: "Verify last dose timestamp and baseline coagulation panel.",
-      });
+    if (med.drugClass === "anticoagulant") {
+      if (category === "stroke") {
+        alerts.push({
+          id: `hazard-${med.id}-stroke`,
+          severity: "CRITICAL",
+          medicationName: med.name,
+          genericName: med.genericName,
+          title: `ANTICOAGULANT EXPOSURE: ${med.genericName}${doseLabel}`,
+          detail: `Reported ${med.genericName} use is critical context for stroke evaluation and bleeding-risk assessment${confirmTag}. Does not independently establish active bleeding or treatment eligibility.`,
+          erActionRequired:
+            "Request urgent clinician review, confirm last-dose timestamp, and incorporate into imaging/coagulation pathway.",
+        });
+      } else {
+        alerts.push({
+          id: `hazard-${med.id}-${category}`,
+          severity: category === "trauma" || category === "snakebite" ? "CRITICAL" : "HIGH",
+          medicationName: med.name,
+          genericName: med.genericName,
+          title: `ANTICOAGULANT EXPOSURE: ${med.genericName}${doseLabel}`,
+          detail: `Reported systemic anticoagulant exposure increases bleeding risk and requires prompt clinician review${confirmTag}. Does not independently diagnose coagulopathy or dictate transfusion decisions.`,
+          erActionRequired:
+            "Urgent clinician review of bleeding risk and exact last-dose timing.",
+        });
+      }
     }
 
-    if (isAntiplatelet && category === "stroke") {
+    if (med.drugClass === "antiplatelet") {
       alerts.push({
-        id: `hazard-${med.id}-stroke-ap`,
+        id: `hazard-${med.id}-${category}-ap`,
         severity: "HIGH",
         medicationName: med.name,
         genericName: med.genericName,
-        title: `HIGH ALERT: Antiplatelet Therapy (${med.genericName})`,
-        detail:
-          "Increases bleeding risk if hemorrhagic stroke is found on CT; do NOT administer additional bystander aspirin.",
-        erActionRequired: "Confirm CT scan before antiplatelet/thrombolytic decisions.",
-      });
-    } else if (isAntiplatelet && category === "trauma") {
-      alerts.push({
-        id: `hazard-${med.id}-trauma-ap`,
-        severity: "HIGH",
-        medicationName: med.name,
-        genericName: med.genericName,
-        title: `HIGH ALERT: Antiplatelet Use (${med.genericName})`,
-        detail: "Impaired platelet aggregation may prolong traumatic bleeding.",
-        erActionRequired: "Monitor hemoglobin/coagulation and consider platelet support if severe bleed.",
+        title: `ANTIPLATELET EXPOSURE: ${med.genericName}${doseLabel}`,
+        detail: `Reported antiplatelet medication history relevant to clinician bleeding-risk assessment${confirmTag}. Does not trigger automatic transfusion orders.`,
+        erActionRequired:
+          "Notify receiving clinicians of antiplatelet use; avoid unprescribed bystander aspirin.",
       });
     }
 
@@ -292,12 +381,10 @@ export function evaluateMedicationHazards(
         severity: "MODERATE",
         medicationName: med.name,
         genericName: med.genericName,
-        title: `CAUTION: ${med.genericName} (Rule Out Hypoglycemia / Contrast Flag)`,
-        detail:
-          med.genericName.toLowerCase().includes("metformin")
-            ? "Check point-of-care glucose immediately (hypoglycemia mimics stroke) and assess renal function before IV contrast CT."
-            : "Check point-of-care capillary blood glucose immediately — hypoglycemia can mimic acute stroke or altered consciousness.",
-        erActionRequired: "STAT point-of-care fingerstick glucose on triage arrival.",
+        title: `MEDICATION HISTORY: ${med.genericName}${doseLabel}`,
+        detail: `Recorded antidiabetic therapy for clinician reconciliation${confirmTag}. Metabolic/glucose testing and contrast decisions follow clinical protocol rather than medication entry alone.`,
+        erActionRequired:
+          "Include in receiving clinician medication reconciliation.",
       });
     }
 
@@ -307,15 +394,14 @@ export function evaluateMedicationHazards(
         severity: "HIGH",
         medicationName: med.name,
         genericName: med.genericName,
-        title: `ALLERGY ALERT: ${med.name}`,
-        detail:
-          "Documented severe allergy — avoid offending agent class during emergency prophylaxis or anesthesia.",
-        erActionRequired: "Pin allergy band & block beta-lactam / trigger orders in ER chart.",
+        title: `ALLERGY RECORDED: ${med.name}`,
+        detail: `Reported allergy warning for receiving clinicians when selecting antibiotics, contrast, or medications${confirmTag}.`,
+        erActionRequired:
+          "Verify allergy history at triage and avoid offending agent class if confirmed.",
       });
     }
   }
 
-  // Sort CRITICAL first, then HIGH, then MODERATE
   const rank: Record<HazardAlert["severity"], number> = {
     CRITICAL: 0,
     HIGH: 1,

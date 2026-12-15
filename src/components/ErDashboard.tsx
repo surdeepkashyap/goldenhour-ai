@@ -7,23 +7,37 @@ import {
   Bell,
   BellOff,
   CheckCircle2,
-  Clock,
+  ClipboardCheck,
+  FileClock,
   Hospital,
+  Lock,
+  LogOut,
   Pill,
   Radio,
   ShieldCheck,
   Siren,
   Stethoscope,
   UserCheck,
+  XCircle,
 } from "lucide-react";
+import { HOSPITAL_REGISTRY } from "@/lib/hospitals";
+import { LAST_DOSE_LABELS } from "@/lib/medications";
 import { CLINICAL_PROTOCOLS } from "@/lib/protocols";
 import type { HandoverRecord } from "@/lib/types";
+
+export interface ErSessionInfo {
+  authenticated: boolean;
+  role?: string;
+  hospitalId?: string | null;
+}
 
 interface ErDashboardProps {
   initialHandovers: HandoverRecord[];
   initialTimestampMs: number;
+  initialSession: ErSessionInfo;
   embedded?: boolean;
   onSseStatusChange?: (connected: boolean) => void;
+  sessionRefreshNonce?: number;
 }
 
 const BAY_OPTIONS = [
@@ -31,15 +45,15 @@ const BAY_OPTIONS = [
   "Trauma Resus Bay 1",
   "Cath Lab Resus Bay 1",
   "Resus Bay A (Airway)",
-  "Tox / Resus Bay 3",
+  "Resus / Tox Bay 3",
 ];
 
 const SPECIALIST_TEAMS = [
-  "Acute Stroke & Neuro-IR Team",
-  "STEMI Cath Lab & Cardiology",
-  "Level-1 Trauma & Blood Bank",
-  "Toxicology & Antivenom ICU",
-  "Emergency Airway & Anesthesia",
+  "Acute Stroke & Neuro-Imaging Team",
+  "Acute Cardiology & Cath Lab Team",
+  "Trauma Surgery & Resuscitation Team",
+  "Emergency Toxicology & Critical Care Team",
+  "Emergency Airway & ENT/ICU Team",
 ];
 
 function playErAlertChime() {
@@ -73,9 +87,17 @@ function playErAlertChime() {
 export function ErDashboard({
   initialHandovers,
   initialTimestampMs,
+  initialSession,
   embedded = false,
   onSseStatusChange,
+  sessionRefreshNonce = 0,
 }: ErDashboardProps) {
+  const [session, setSession] = useState<ErSessionInfo>(initialSession);
+  const [loginHospitalId, setLoginHospitalId] = useState("all");
+  const [passcodeInput, setPasscodeInput] = useState("goldenhour-er-demo");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
   const [handovers, setHandovers] = useState<HandoverRecord[]>(initialHandovers);
   const [selectedId, setSelectedId] = useState<string | null>(
     initialHandovers[0]?.id ?? null
@@ -85,23 +107,44 @@ export function ErDashboard({
   const [nowMs, setNowMs] = useState(initialTimestampMs);
   const [bayChoice, setBayChoice] = useState<string>("Stroke CT Bay 2");
   const [teamChoice, setTeamChoice] = useState<string>(
-    "Acute Stroke & Neuro-IR Team"
+    "Acute Stroke & Neuro-Imaging Team"
   );
+  const [notesDraft, setNotesDraft] = useState<string>("");
+  const [queueFilter, setQueueFilter] = useState<
+    "all" | "active" | "prepped" | "arrived" | "closed"
+  >("all");
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const chimeRef = useRef(chimeEnabled);
 
   useEffect(() => {
     chimeRef.current = chimeEnabled;
   }, [chimeEnabled]);
 
-  // Live 1-second clock for ETA & onset countdowns
+  // Live 1-second clock for ETA & discovery countdowns
   useEffect(() => {
     const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
 
-  // Subscribe to SSE stream
+  // Re-check session when parent demo shell signs in
   useEffect(() => {
+    if (sessionRefreshNonce === 0) return;
+    void (async () => {
+      const res = await fetch("/api/auth/session", { cache: "no-store" });
+      if (res.ok) {
+        const s = (await res.json()) as ErSessionInfo;
+        setSession(s);
+      }
+    })();
+  }, [sessionRefreshNonce]);
+
+  // Authenticated SSE + HTTPS polling fallback
+  useEffect(() => {
+    if (!session.authenticated) {
+      return;
+    }
+
     const es = new EventSource("/api/events");
 
     es.onopen = () => {
@@ -139,6 +182,7 @@ export function ErDashboard({
         const proto = CLINICAL_PROTOCOLS[incoming.category];
         setBayChoice(proto.defaultBayPrefix);
         setTeamChoice(proto.recommendedSpecialistTeam);
+        setNotesDraft(incoming.erNotes || "");
         if (chimeRef.current) playErAlertChime();
       } catch {
         // ignore
@@ -150,9 +194,23 @@ export function ErDashboard({
         const data = JSON.parse(event.data) as { handover?: HandoverRecord };
         if (!data.handover) return;
         const updated = data.handover;
-        setHandovers((prev) =>
-          prev.map((h) => (h.id === updated.id ? updated : h))
-        );
+        setHandovers((prev) => {
+          const exists = prev.some((h) => h.id === updated.id);
+          if (!exists) return [updated, ...prev];
+          return prev.map((h) =>
+            h.id === updated.id && updated.version >= h.version ? updated : h
+          );
+        });
+      } catch {
+        // ignore
+      }
+    };
+
+    const onRevoked = (event: MessageEvent) => {
+      try {
+        const data = JSON.parse(event.data) as { handoverId?: string };
+        if (!data.handoverId) return;
+        setHandovers((prev) => prev.filter((h) => h.id !== data.handoverId));
       } catch {
         // ignore
       }
@@ -161,18 +219,29 @@ export function ErDashboard({
     es.addEventListener("snapshot", onSnapshot);
     es.addEventListener("handover_created", onCreated);
     es.addEventListener("handover_updated", onUpdated);
+    es.addEventListener("handover_rerouted", onUpdated);
+    es.addEventListener("handover_cancelled", onUpdated);
+    es.addEventListener("access_revoked", onRevoked);
 
-    // Lightweight cross-isolate KV sync fallback for Cloudflare Workers edge deployment
     const pollTimer = setInterval(() => {
       void (async () => {
         try {
           const res = await fetch("/api/handover", { cache: "no-store" });
+          if (res.status === 401) {
+            setSession({ authenticated: false });
+            setSseConnected(false);
+            onSseStatusChange?.(false);
+            return;
+          }
           if (!res.ok) return;
           const data = (await res.json()) as { handovers?: HandoverRecord[] };
           if (!Array.isArray(data.handovers)) return;
           const incomingList = data.handovers;
           setHandovers((prev) => {
-            if (incomingList.length > 0 && !prev.some((p) => p.id === incomingList[0].id)) {
+            if (
+              incomingList.length > 0 &&
+              !prev.some((p) => p.id === incomingList[0].id)
+            ) {
               const newest = incomingList[0];
               setSelectedId(newest.id);
               const proto = CLINICAL_PROTOCOLS[newest.category];
@@ -182,28 +251,55 @@ export function ErDashboard({
               );
               if (chimeRef.current) playErAlertChime();
             }
-            const prevSig = prev.map((h) => `${h.id}:${h.updatedAt}`).join("|");
-            const nextSig = incomingList.map((h) => `${h.id}:${h.updatedAt}`).join("|");
+            const prevSig = prev.map((h) => `${h.id}:${h.version}`).join("|");
+            const nextSig = incomingList
+              .map((h) => `${h.id}:${h.version}`)
+              .join("|");
             return prevSig === nextSig ? prev : incomingList;
           });
         } catch {
           // ignore transient poll error
         }
       })();
-    }, 2000);
+    }, 3000);
 
     return () => {
       clearInterval(pollTimer);
       es.removeEventListener("snapshot", onSnapshot);
       es.removeEventListener("handover_created", onCreated);
       es.removeEventListener("handover_updated", onUpdated);
+      es.removeEventListener("handover_rerouted", onUpdated);
+      es.removeEventListener("handover_cancelled", onUpdated);
+      es.removeEventListener("access_revoked", onRevoked);
       es.close();
     };
-  }, [onSseStatusChange]);
+  }, [session.authenticated, onSseStatusChange]);
+
+  const filteredHandovers = useMemo(() => {
+    return handovers.filter((h) => {
+      if (queueFilter === "all") return true;
+      if (queueFilter === "active") {
+        return h.status === "transmitted" || h.status === "rerouted" || h.status === "received";
+      }
+      if (queueFilter === "prepped") {
+        return (
+          h.status === "acknowledged" ||
+          h.status === "bay_assigned" ||
+          h.status === "specialist_alerted"
+        );
+      }
+      if (queueFilter === "arrived") return h.status === "arrived";
+      if (queueFilter === "closed") return h.status === "cancelled";
+      return true;
+    });
+  }, [handovers, queueFilter]);
 
   const activeHandover = useMemo(
-    () => handovers.find((h) => h.id === selectedId) ?? handovers[0] ?? null,
-    [handovers, selectedId]
+    () =>
+      filteredHandovers.find((h) => h.id === selectedId) ??
+      filteredHandovers[0] ??
+      null,
+    [filteredHandovers, selectedId]
   );
 
   const selectHandover = useCallback((item: HandoverRecord) => {
@@ -213,29 +309,104 @@ export function ErDashboard({
     setTeamChoice(
       item.erSpecialistTeamAlerted || proto.recommendedSpecialistTeam
     );
+    setNotesDraft(item.erNotes || "");
+    setActionError(null);
   }, []);
+
+  const handleSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setIsLoggingIn(true);
+    try {
+      const res = await fetch("/api/auth/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          passcode: passcodeInput,
+          hospitalId: loginHospitalId,
+          role: loginHospitalId === "all" ? "admin_demo" : "er_staff",
+        }),
+      });
+      const data = (await res.json()) as ErSessionInfo & { error?: string };
+      if (!res.ok) {
+        setAuthError(data.error || "Sign-in failed.");
+        return;
+      }
+      setSession({
+        authenticated: true,
+        role: data.role,
+        hospitalId: data.hospitalId,
+      });
+
+      const listRes = await fetch("/api/handover", { cache: "no-store" });
+      if (listRes.ok) {
+        const listData = (await listRes.json()) as {
+          handovers: HandoverRecord[];
+        };
+        setHandovers(listData.handovers);
+        if (listData.handovers[0]) {
+          selectHandover(listData.handovers[0]);
+        }
+      }
+    } catch {
+      setAuthError("Could not reach authentication service.");
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await fetch("/api/auth/session", { method: "DELETE" });
+    setSession({ authenticated: false });
+    setSseConnected(false);
+    onSseStatusChange?.(false);
+    setHandovers([]);
+    setSelectedId(null);
+  };
 
   const handlePatchHandover = useCallback(
     async (
-      id: string,
+      record: HandoverRecord,
       patch: {
         status?: HandoverRecord["status"];
         erAssignedBay?: string;
         erSpecialistTeamAlerted?: string;
         erAckBy?: string;
+        erNotes?: string;
       }
     ) => {
-      setUpdatingId(id);
+      setUpdatingId(record.id);
+      setActionError(null);
       try {
-        const res = await fetch(`/api/handover/${id}`, {
+        const res = await fetch(`/api/handover/${record.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(patch),
+          body: JSON.stringify({
+            ...patch,
+            expectedVersion: record.version,
+            idempotencyKey: `er-${record.id}-v${record.version}-${patch.status || "notes"}-${Date.now()}`,
+          }),
         });
-        if (res.ok) {
-          const data = (await res.json()) as { handover: HandoverRecord };
+        const data = (await res.json()) as {
+          handover?: HandoverRecord;
+          error?: string;
+        };
+        if (res.status === 409 && data.handover) {
           setHandovers((prev) =>
-            prev.map((h) => (h.id === data.handover.id ? data.handover : h))
+            prev.map((h) => (h.id === data.handover!.id ? data.handover! : h))
+          );
+          setActionError(
+            data.error || "State changed concurrently; synced to latest server version."
+          );
+          return;
+        }
+        if (!res.ok) {
+          setActionError(data.error || "Failed to update handover.");
+          return;
+        }
+        if (data.handover) {
+          setHandovers((prev) =>
+            prev.map((h) => (h.id === data.handover!.id ? data.handover! : h))
           );
         }
       } finally {
@@ -244,6 +415,119 @@ export function ErDashboard({
     },
     []
   );
+
+  const handleCancelFromEr = async (record: HandoverRecord) => {
+    setUpdatingId(record.id);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/handover/${record.id}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedVersion: record.version,
+          reason: "Closed / cancelled by ER triage console",
+        }),
+      });
+      const data = (await res.json()) as {
+        handover?: HandoverRecord;
+        error?: string;
+      };
+      if (res.ok && data.handover) {
+        setHandovers((prev) => prev.filter((h) => h.id !== data.handover!.id));
+      } else {
+        setActionError(data.error || "Failed to close case.");
+      }
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  if (!session.authenticated) {
+    return (
+      <div
+        className={
+          embedded ? "space-y-4" : "mx-auto max-w-xl px-4 py-10 space-y-5"
+        }
+      >
+        <div className="rounded-2xl border border-sky-500/40 bg-slate-900/90 p-5 space-y-4 shadow-xl">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-400">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-extrabold text-white">
+                ER Triage Console Authentication Required
+              </h1>
+              <p className="text-xs text-slate-400">
+                Handover records &amp; SSE streams require hospital-scoped authorization.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={(e) => void handleSignIn(e)} className="space-y-3 text-xs">
+            <div className="space-y-1">
+              <label className="block font-semibold text-slate-300">
+                Facility Scope (Simulated Hospital Role)
+              </label>
+              <select
+                value={loginHospitalId}
+                onChange={(e) => setLoginHospitalId(e.target.value)}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              >
+                <option value="all">
+                  Regional / Demo Command (All Simulated Hospitals)
+                </option>
+                {HOSPITAL_REGISTRY.filter((h) => h.capabilities.length > 0).map(
+                  (h) => (
+                    <option key={h.id} value={h.id}>
+                      {h.shortName} ({h.id})
+                    </option>
+                  )
+                )}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block font-semibold text-slate-300">
+                ER Staff Demo Passcode
+              </label>
+              <input
+                type="password"
+                value={passcodeInput}
+                onChange={(e) => setPasscodeInput(e.target.value)}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              />
+              <p className="text-[11px] text-slate-400">
+                Demo passcode: <code className="font-mono text-amber-300">goldenhour-er-demo</code> (or <code className="font-mono">ER_ACCESS_PASSCODE</code> env var).
+              </p>
+            </div>
+
+            {authError && (
+              <div className="rounded-lg border border-rose-500 bg-rose-950/60 px-3 py-2 text-rose-200">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isLoggingIn}
+              className="w-full rounded-xl bg-sky-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
+            >
+              {isLoggingIn ? "Signing In..." : "Sign In & Subscribe to Live SSE"}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const scopedHospitalLabel =
+    !session.hospitalId || session.hospitalId === "all"
+      ? "All Simulated Hospitals"
+      : HOSPITAL_REGISTRY.find((h) => h.id === session.hospitalId)?.shortName ??
+        session.hospitalId;
+
+  const effectiveSseConnected = session.authenticated && sseConnected;
 
   return (
     <div
@@ -262,21 +546,21 @@ export function ErDashboard({
               ER Triage Receiving Console
             </h1>
             <p className="text-xs text-slate-400">
-              Live pre-arrival ATMIST briefs, medication hazard flags, and bay prep
+              Scope: <strong className="text-sky-300">{scopedHospitalLabel}</strong> • Condition-specific pre-arrival handovers
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border ${
-              sseConnected
+              effectiveSseConnected
                 ? "border-emerald-500/40 bg-emerald-950/50 text-emerald-300"
                 : "border-amber-500/40 bg-amber-950/50 text-amber-300"
             }`}
           >
-            <Radio className="h-3 w-3 animate-pulse" />
-            {sseConnected ? "SSE Stream Active (<500ms)" : "Connecting..."}
+            <Radio className="h-3 w-3" />
+            {effectiveSseConnected ? "SSE Push + 3s Poll Sync" : "Reconnecting SSE..."}
           </span>
 
           <button
@@ -289,83 +573,132 @@ export function ErDashboard({
             ) : (
               <BellOff className="h-3.5 w-3.5 text-slate-400" />
             )}
-            <span>{chimeEnabled ? "Alert Chime ON" : "Muted"}</span>
+            <span>{chimeEnabled ? "Chime ON" : "Muted"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>Sign Out</span>
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div className="rounded-xl border border-amber-500/60 bg-amber-950/50 px-4 py-2 text-xs text-amber-200">
+          {actionError}
+        </div>
+      )}
 
       {handovers.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/50 p-10 text-center space-y-2">
           <Siren className="mx-auto h-9 w-9 text-slate-500" />
           <div className="text-sm font-bold text-slate-200">
-            No Pre-Arrival Briefs Received Yet
+            No Active Pre-Arrival Handovers in This Scope
           </div>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
-            When a bystander or paramedic transmits a GoldenHour brief from the Bystander App, it appears here instantaneously with critical hazard flags and countdown clocks.
+            Incoming handovers matching your hospital scope appear here via authenticated SSE + 3-second polling fallback.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Incoming Queue */}
           <aside className="lg:col-span-4 space-y-2.5">
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-400 px-1">
-              Incoming Pre-Arrival Queue ({handovers.length})
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                Queue ({filteredHandovers.length}/{handovers.length})
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    ["all", "All"],
+                    ["active", "Incoming"],
+                    ["prepped", "Prepped"],
+                    ["arrived", "Arrived"],
+                    ["closed", "Closed"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setQueueFilter(key)}
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-bold border transition ${
+                      queueFilter === key
+                        ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                        : "border-slate-700 bg-slate-950 text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-            {handovers.map((item) => {
-              const selected = activeHandover?.id === item.id;
-              const criticalCount = item.hazards.filter(
-                (h) => h.severity === "CRITICAL"
-              ).length;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => selectHandover(item)}
-                  className={`w-full rounded-xl border p-3 text-left transition ${
-                    selected
-                      ? "border-sky-400 bg-sky-950/40 shadow-lg"
-                      : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-white">
-                      {item.categoryLabel}
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                        item.status === "transmitted"
-                          ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                          : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                      }`}
-                    >
-                      {item.status.replace("_", " ")}
-                    </span>
-                  </div>
-                  <div className="mt-1 text-xs text-slate-300">
-                    {item.selectedHospitalName} •{" "}
-                    <strong className="text-sky-300">
-                      ETA {item.selectedHospitalEtaMinutes} min
-                    </strong>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
-                      {item.patientSummary}
-                    </span>
-                    {criticalCount > 0 && (
-                      <span className="rounded bg-rose-600 px-1.5 py-0.5 font-bold text-white">
-                        {criticalCount} CRITICAL FLAG
+            {filteredHandovers.length === 0 ? (
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-center text-xs text-slate-400">
+                No cases match this queue filter.
+              </div>
+            ) : (
+              filteredHandovers.map((item) => {
+                const selected = activeHandover?.id === item.id;
+                const criticalCount = item.hazards.filter(
+                  (h) => h.severity === "CRITICAL"
+                ).length;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectHandover(item)}
+                    className={`w-full rounded-xl border p-3 text-left transition ${
+                      selected
+                        ? "border-sky-400 bg-sky-950/40 shadow-lg"
+                        : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-white">
+                        {item.categoryLabel}
                       </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          item.status === "cancelled"
+                            ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                            : item.status === "arrived"
+                              ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                              : item.status === "transmitted" ||
+                                  item.status === "rerouted"
+                                ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                                : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                        }`}
+                      >
+                        {item.status.replace("_", " ")} (v{item.version})
+                      </span>
+                    </div>
+                    <div className="mt-1 text-xs text-slate-300">
+                      {item.selectedHospitalName} •{" "}
+                      <strong className="text-sky-300">
+                        ~{item.selectedHospitalEtaMinutes}m (Sim)
+                      </strong>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
+                        {item.conditionHandover.templateType}
+                      </span>
+                      {criticalCount > 0 && (
+                        <span className="rounded bg-rose-600 px-1.5 py-0.5 font-bold text-white">
+                          {criticalCount} EXPOSURE FLAG
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
           </aside>
 
-          {/* Active ATMIST / SBAR Command Card */}
           {activeHandover && (
             <div className="lg:col-span-8 space-y-4">
-              {/* Pinned Critical Red-Flag & Anticoagulant/Allergy Warnings */}
               {activeHandover.hazards.length > 0 && (
                 <div className="space-y-2">
                   {activeHandover.hazards.map((hazard) => (
@@ -389,7 +722,7 @@ export function ErDashboard({
                             {hazard.detail}
                           </p>
                           <p className="mt-1 text-xs font-bold text-amber-300">
-                            Required ER Order Prep: {hazard.erActionRequired}
+                            Requested Clinician Review: {hazard.erActionRequired}
                           </p>
                         </div>
                       </div>
@@ -398,20 +731,15 @@ export function ErDashboard({
                 </div>
               )}
 
-              {/* Main ATMIST Handover Panel */}
+              {activeHandover.medicationConflictNote && (
+                <div className="rounded-xl border border-amber-500 bg-amber-950/60 p-3 text-xs text-amber-100">
+                  <strong>Conflicting Medication History Preserved:</strong>{" "}
+                  {activeHandover.medicationConflictNote}
+                </div>
+              )}
+
               <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-4">
                 {(() => {
-                  const elapsedMins = Math.max(
-                    0,
-                    Math.round(
-                      (nowMs - new Date(activeHandover.onsetTimestamp).getTime()) /
-                        60000
-                    )
-                  );
-                  const remainingMins = Math.max(
-                    0,
-                    activeHandover.goldenWindowMinutes - elapsedMins
-                  );
                   const etaTargetMs =
                     new Date(activeHandover.createdAt).getTime() +
                     activeHandover.selectedHospitalEtaMinutes * 60000;
@@ -421,24 +749,34 @@ export function ErDashboard({
                   );
                   const etaMins = Math.floor(etaRemainingSecs / 60);
                   const etaSecs = etaRemainingSecs % 60;
+                  const discoveryMins = Math.max(
+                    0,
+                    Math.round(
+                      (nowMs -
+                        new Date(
+                          activeHandover.timeline.symptomDiscoveryTimestamp
+                        ).getTime()) /
+                        60000
+                    )
+                  );
 
                   return (
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="rounded bg-rose-500/20 border border-rose-500/40 px-2 py-0.5 text-[11px] font-bold text-rose-300">
                             {activeHandover.categoryLabel}
                           </span>
-                          <span className="text-xs font-mono text-slate-400">
-                            {activeHandover.id}
+                          <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-mono text-slate-300">
+                            {activeHandover.id} • v{activeHandover.version}
                           </span>
                         </div>
                         <h2 className="mt-1 text-lg font-extrabold text-white">
-                          En Route to {activeHandover.selectedHospitalName}
+                          Destination: {activeHandover.selectedHospitalName} (Simulated)
                         </h2>
                         {activeHandover.bypassedHospitalSummary && (
                           <p className="text-xs text-amber-300 mt-0.5">
-                            Routing Audit: {activeHandover.bypassedHospitalSummary}
+                            Exclusion Note: {activeHandover.bypassedHospitalSummary}
                           </p>
                         )}
                       </div>
@@ -446,7 +784,7 @@ export function ErDashboard({
                       <div className="flex items-center gap-2.5">
                         <div className="rounded-xl border border-sky-500/40 bg-sky-950/40 px-3 py-2 text-center">
                           <div className="text-[10px] font-bold uppercase text-sky-300">
-                            Arrival ETA
+                            Sim Arrival
                           </div>
                           <div className="font-mono text-xl font-extrabold text-white">
                             {String(etaMins).padStart(2, "0")}:
@@ -455,10 +793,10 @@ export function ErDashboard({
                         </div>
                         <div className="rounded-xl border border-amber-500/40 bg-amber-950/40 px-3 py-2 text-center">
                           <div className="text-[10px] font-bold uppercase text-amber-300">
-                            Golden Window Left
+                            Discovered
                           </div>
                           <div className="font-mono text-xl font-extrabold text-white">
-                            {remainingMins}m
+                            {discoveryMins}m
                           </div>
                         </div>
                       </div>
@@ -466,52 +804,30 @@ export function ErDashboard({
                   );
                 })()}
 
-                {/* Structured ATMIST Grid */}
+                {/* Condition-Specific Handover Template */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                   <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 space-y-1.5">
                     <div className="font-bold uppercase tracking-wider text-sky-400 text-[11px]">
-                      ATMIST Structured Handover
+                      {activeHandover.conditionHandover.templateLabel} (
+                      {activeHandover.conditionHandover.templateType})
                     </div>
-                    <div>
-                      <strong className="text-slate-300">A — Age / Patient: </strong>
-                      <span className="text-white">{activeHandover.atmist.ageSex}</span>
-                    </div>
-                    <div>
-                      <strong className="text-slate-300">T — Time of Onset: </strong>
-                      <span className="text-amber-300">
-                        {activeHandover.atmist.timeOfOnset}
-                      </span>
-                    </div>
-                    <div>
-                      <strong className="text-slate-300">M — Mechanism: </strong>
-                      <span className="text-white">
-                        {activeHandover.atmist.mechanismOrCategory}
-                      </span>
-                    </div>
-                    <div>
-                      <strong className="text-slate-300">I — Findings: </strong>
-                      <span className="text-slate-200">
-                        {activeHandover.atmist.injuriesOrSymptoms.join(", ")}
-                      </span>
-                    </div>
-                    <div>
-                      <strong className="text-slate-300">S — Signs: </strong>
-                      <span className="text-slate-200">
-                        {activeHandover.atmist.signsSummary}
-                      </span>
-                    </div>
+                    {activeHandover.conditionHandover.sections.map((sec) => (
+                      <div key={sec.heading}>
+                        <strong className="text-slate-300">{sec.heading}: </strong>
+                        <span className="text-slate-100">{sec.value}</span>
+                      </div>
+                    ))}
                   </div>
 
-                  {/* Scanned Medications & Bystander Checklist */}
                   <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 space-y-2.5">
                     <div>
                       <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-amber-300 text-[11px]">
                         <Pill className="h-3.5 w-3.5" />
-                        <span>Scanned Medications &amp; Allergies</span>
+                        <span>Reported Medications &amp; Provenance</span>
                       </div>
                       {activeHandover.medications.length === 0 ? (
                         <p className="mt-1 text-slate-400">
-                          No medications scanned yet.
+                          No medications reported.
                         </p>
                       ) : (
                         <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -525,7 +841,14 @@ export function ErDashboard({
                                   : "border-slate-700 bg-slate-900 text-slate-200"
                               }`}
                             >
-                              {m.name} {m.dosage ? `(${m.dosage})` : ""}
+                              {m.name}
+                              {m.lastDoseWindow
+                                ? ` [${LAST_DOSE_LABELS[m.lastDoseWindow]}]`
+                                : ""}
+                              {" • "}
+                              <span className="opacity-75">
+                                {m.confirmedByUser ? "confirmed" : m.source}
+                              </span>
                             </span>
                           ))}
                         </div>
@@ -535,11 +858,11 @@ export function ErDashboard({
                     <div>
                       <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-emerald-400 text-[11px]">
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>Bystander-Verified Actions</span>
+                        <span>Bystander-Logged Actions</span>
                       </div>
                       {activeHandover.completedActions.length === 0 ? (
                         <p className="mt-1 text-slate-400">
-                          Stabilization checklist pending.
+                          No checklist steps completed yet.
                         </p>
                       ) : (
                         <ul className="mt-1 space-y-1">
@@ -563,29 +886,61 @@ export function ErDashboard({
                   </div>
                 </div>
 
-                {/* Raw Bystander Report */}
                 {activeHandover.incidentTranscript && (
                   <div className="rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
                     <span className="font-semibold text-slate-400">
-                      Field Intake Transcript:{" "}
+                      Reported Bystander Transcript (Unverified Context):{" "}
                     </span>
                     &ldquo;{activeHandover.incidentTranscript}&rdquo;
                   </div>
                 )}
 
-                {/* ER Staff Action Bar (Pushes back live to Bystander App) */}
+                {/* ER Actions & Notes */}
                 <div className="rounded-xl border border-sky-500/35 bg-sky-950/20 p-3.5 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-sky-300">
                       <Stethoscope className="h-4 w-4" />
-                      <span>ER Preparation &amp; Live Status Sync</span>
+                      <span>ER Preparation &amp; Versioned Updates</span>
                     </div>
-                    {activeHandover.erUpdatedAt && (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
-                        <Clock className="h-3 w-3" />
-                        Synced to Bystander
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={updatingId === activeHandover.id}
+                        onClick={() =>
+                          void handlePatchHandover(activeHandover, {
+                            status: "acknowledged",
+                            erAckBy: "ER Charge Nurse",
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25"
+                      >
+                        <ClipboardCheck className="h-3.5 w-3.5" />
+                        Acknowledge Receipt
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updatingId === activeHandover.id}
+                        onClick={() =>
+                          void handlePatchHandover(activeHandover, {
+                            status: "arrived",
+                            erAckBy: "ER Triage Desk",
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Patient Arrived
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updatingId === activeHandover.id}
+                        onClick={() => void handleCancelFromEr(activeHandover)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-950/40 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-900/50"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        Close / Cancel Case
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -609,13 +964,13 @@ export function ErDashboard({
                           type="button"
                           disabled={updatingId === activeHandover.id}
                           onClick={() =>
-                            void handlePatchHandover(activeHandover.id, {
+                            void handlePatchHandover(activeHandover, {
                               status: "bay_assigned",
                               erAssignedBay: bayChoice,
                               erAckBy: "ER Charge Nurse",
                             })
                           }
-                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 active:scale-95 disabled:opacity-60"
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
                         >
                           <UserCheck className="h-3.5 w-3.5" />
                           <span>Acknowledge &amp; Assign Bay</span>
@@ -643,14 +998,14 @@ export function ErDashboard({
                           type="button"
                           disabled={updatingId === activeHandover.id}
                           onClick={() =>
-                            void handlePatchHandover(activeHandover.id, {
+                            void handlePatchHandover(activeHandover, {
                               status: "specialist_alerted",
                               erAssignedBay: activeHandover.erAssignedBay || bayChoice,
                               erSpecialistTeamAlerted: teamChoice,
                               erAckBy: "ER Triage Lead",
                             })
                           }
-                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-rose-500 active:scale-95 disabled:opacity-60"
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-rose-500"
                         >
                           <AlertOctagon className="h-3.5 w-3.5" />
                           <span>Alert Specialist Team</span>
@@ -659,13 +1014,36 @@ export function ErDashboard({
                     </div>
                   </div>
 
+                  {/* Staff Triage Notes */}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={notesDraft}
+                      onChange={(e) => setNotesDraft(e.target.value)}
+                      placeholder="ER triage notes (e.g., Prepare coagulation panel, notify on-call radiologist)..."
+                      className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={updatingId === activeHandover.id}
+                      onClick={() =>
+                        void handlePatchHandover(activeHandover, {
+                          erNotes: notesDraft,
+                        })
+                      }
+                      className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-700"
+                    >
+                      Save Notes
+                    </button>
+                  </div>
+
                   {activeHandover.status !== "transmitted" && (
                     <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
                       <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
                       <span>
-                        Confirmed:{" "}
+                        Confirmed (v{activeHandover.version}):{" "}
                         <strong>
-                          {activeHandover.erAssignedBay || "Bay Assigned"}
+                          {activeHandover.erAssignedBay || "Acknowledged"}
                         </strong>
                         {activeHandover.erSpecialistTeamAlerted
                           ? ` • ${activeHandover.erSpecialistTeamAlerted} Paged`
@@ -674,6 +1052,32 @@ export function ErDashboard({
                     </div>
                   )}
                 </div>
+
+                {/* Immutable Audit History */}
+                <details className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
+                  <summary className="cursor-pointer font-bold text-slate-300 flex items-center gap-1.5">
+                    <FileClock className="h-3.5 w-3.5 text-sky-400" />
+                    <span>
+                      Immutable Case Audit History ({activeHandover.auditLog.length} events)
+                    </span>
+                  </summary>
+                  <ul className="mt-2 space-y-1.5 text-[11px] text-slate-300">
+                    {activeHandover.auditLog.map((evt) => (
+                      <li
+                        key={evt.id}
+                        className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-1"
+                      >
+                        <span>
+                          <strong className="text-sky-300">v{evt.versionAfter}</strong>{" "}
+                          [{evt.actorRole}] {evt.action}: {evt.details}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-500">
+                          {new Date(evt.timestamp).toLocaleTimeString()}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               </div>
             </div>
           )}

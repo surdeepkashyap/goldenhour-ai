@@ -1,13 +1,34 @@
 import { Suspense } from "react";
+import { cookies } from "next/headers";
 import { connection } from "next/server";
 import { SplitDemoShell } from "@/components/SplitDemoShell";
+import type { ErSessionInfo } from "@/components/ErDashboard";
 import { getAiModeAsync, getServerTimestampMs } from "@/lib/ai-parser";
+import {
+  ER_SESSION_COOKIE_NAME,
+  filterHandoversForSession,
+  verifySignedToken,
+} from "@/lib/auth";
 import { listHandoversAsync } from "@/lib/handover-store";
 
 async function DemoContent() {
   await connection();
   const aiMode = await getAiModeAsync();
-  const initialHandovers = await listHandoversAsync();
+  const cookieStore = await cookies();
+  const token = cookieStore.get(ER_SESSION_COOKIE_NAME)?.value;
+  const verified = await verifySignedToken(token);
+
+  const initialSession: ErSessionInfo = verified
+    ? {
+        authenticated: true,
+        role: verified.role,
+        hospitalId: verified.hospitalId ?? null,
+      }
+    : { authenticated: false };
+
+  const initialHandovers = verified
+    ? filterHandoversForSession(verified, await listHandoversAsync())
+    : [];
   const initialTimestampMs = getServerTimestampMs();
 
   return (
@@ -15,6 +36,7 @@ async function DemoContent() {
       aiMode={aiMode}
       initialHandovers={initialHandovers}
       initialTimestampMs={initialTimestampMs}
+      initialSession={initialSession}
     />
   );
 }

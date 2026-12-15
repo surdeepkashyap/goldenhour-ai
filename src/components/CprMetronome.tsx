@@ -1,11 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { HeartPulse, Volume2, VolumeX } from "lucide-react";
+import { HeartPulse, Minus, Plus, Volume2, VolumeX } from "lucide-react";
+
+const MIN_RATE = 100;
+const MAX_RATE = 120;
+const DEFAULT_RATE = 110;
 
 export function CprMetronome() {
   const [active, setActive] = useState(false);
-  const [bpm, setBpm] = useState(110);
+  const [rate, setRate] = useState(DEFAULT_RATE);
   const [beatCount, setBeatCount] = useState(0);
   const [pulseOn, setPulseOn] = useState(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -13,7 +17,7 @@ export function CprMetronome() {
   useEffect(() => {
     if (!active) return;
 
-    const intervalMs = Math.round(60000 / bpm);
+    const intervalMs = Math.round(60000 / rate);
 
     const playTick = () => {
       try {
@@ -50,10 +54,14 @@ export function CprMetronome() {
     playTick();
     const timer = setInterval(playTick, intervalMs);
     return () => clearInterval(timer);
-  }, [active, bpm]);
+  }, [active, rate]);
+
+  const adjustRate = (delta: number) => {
+    setRate((prev) => Math.min(MAX_RATE, Math.max(MIN_RATE, prev + delta)));
+  };
 
   return (
-    <div className="rounded-xl border border-rose-500/40 bg-rose-950/35 p-3.5">
+    <div className="rounded-xl border border-rose-500/40 bg-rose-950/35 p-3.5 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div
@@ -67,31 +75,49 @@ export function CprMetronome() {
           </div>
           <div>
             <div className="text-sm font-bold text-white">
-              CPR Compression Metronome ({bpm} BPM)
+              Adult CPR Pacing Aid ({rate} compressions/min)
             </div>
-            <div className="text-xs text-rose-200/80">
-              Push hard &amp; fast center of chest (5–6 cm depth)
-              {active ? ` • Compressions: ${beatCount}` : ""}
+            <div className="text-xs text-rose-200/85">
+              Target adult range: 100–120 compressions/min (default 110) • 5–6 cm depth
+              {active ? ` • Beats: ${beatCount}` : ""}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
-            {[100, 110].map((val) => (
+            <button
+              type="button"
+              onClick={() => adjustRate(-5)}
+              disabled={rate <= MIN_RATE}
+              aria-label="Decrease compressions per minute"
+              className="rounded-md p-1.5 text-slate-300 hover:text-white disabled:opacity-40"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            {[100, 110, 120].map((val) => (
               <button
                 key={val}
                 type="button"
-                onClick={() => setBpm(val)}
+                onClick={() => setRate(val)}
                 className={`rounded-md px-2 py-1 font-semibold transition ${
-                  bpm === val
+                  rate === val
                     ? "bg-rose-600 text-white"
                     : "text-slate-300 hover:text-white"
                 }`}
               >
-                {val} BPM
+                {val}/min
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => adjustRate(5)}
+              disabled={rate >= MAX_RATE}
+              aria-label="Increase compressions per minute"
+              className="rounded-md p-1.5 text-slate-300 hover:text-white disabled:opacity-40"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
           </div>
           <button
             type="button"
@@ -112,17 +138,21 @@ export function CprMetronome() {
             {active ? (
               <>
                 <VolumeX className="h-4 w-4" />
-                <span>Stop Pulse</span>
+                <span>Stop Pacing</span>
               </>
             ) : (
               <>
                 <Volume2 className="h-4 w-4" />
-                <span>Start {bpm} BPM</span>
+                <span>Start {rate}/min</span>
               </>
             )}
           </button>
         </div>
       </div>
+
+      <p className="text-[11px] text-rose-200/80">
+        Pacing aid only — not a substitute for emergency-service dispatcher instructions (112) or formal CPR training.
+      </p>
     </div>
   );
 }

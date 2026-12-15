@@ -1,22 +1,53 @@
 import { NextResponse } from "next/server";
 import {
+  authenticateRequest,
+  filterHandoversForSession,
+  issueSignedToken,
+} from "@/lib/auth";
+import { validateTimelineTimestamps } from "@/lib/handover-logic";
+import {
   createHandoverAsync,
   listHandoversAsync,
   type CreateHandoverInput,
 } from "@/lib/handover-store";
-import { CLINICAL_PROTOCOLS } from "@/lib/protocols";
+import { normalizeEmergencyCategory } from "@/lib/protocols";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const session = await authenticateRequest(request);
+  if (!session) {
+    return NextResponse.json(
+      { error: "Authentication required to read ER handover records." },
+      { status: 401 }
+    );
+  }
+
+  const all = await listHandoversAsync();
+  const scoped = filterHandoversForSession(session, all);
+
   return NextResponse.json({
-    handovers: await listHandoversAsync(),
+    handovers: scoped,
+    scope: {
+      role: session.role,
+      hospitalId: session.hospitalId ?? null,
+      caseId: session.caseId ?? null,
+    },
   });
 }
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as Partial<CreateHandoverInput>;
+    const body = (await request.json()) as Partial<CreateHandoverInput> & {
+      onsetTimestamp?: string;
+      consciousness?: string;
+      breathing?: string;
+    };
 
-    if (!body.category || !(body.category in CLINICAL_PROTOCOLS)) {
+    const normalizedCat =
+      typeof body.category === "string"
+        ? normalizeEmergencyCategory(body.category)
+        : null;
+
+    if (!normalizedCat) {
       return NextResponse.json(
         { error: "Valid emergency category is required." },
         { status: 400 }
@@ -30,15 +61,41 @@ export async function POST(request: Request) {
       );
     }
 
+    const nowIso = new Date().toISOString();
+    const candidateLkw =
+      body.lastKnownWellTimestamp !== undefined
+        ? body.lastKnownWellTimestamp
+        : body.onsetTimestamp ?? null;
+    const candidateDiscovery =
+      body.symptomDiscoveryTimestamp || body.onsetTimestamp || nowIso;
+
+    const tsCheck = validateTimelineTimestamps({
+      lastKnownWellTimestamp: candidateLkw,
+      symptomDiscoveryTimestamp: candidateDiscovery,
+    });
+    if (!tsCheck.valid) {
+      return NextResponse.json({ error: tsCheck.error }, { status: 400 });
+    }
+
     const handover = await createHandoverAsync({
       id: body.id,
-      category: body.category,
-      onsetTimestamp: body.onsetTimestamp || new Date().toISOString(),
+      idempotencyKey: body.idempotencyKey,
+      category: normalizedCat,
+      lastKnownWellTimestamp: candidateLkw,
+      lastKnownWellStatus:
+        body.lastKnownWellStatus ??
+        (body.lastKnownWellTimestamp || body.onsetTimestamp
+          ? "confirmed"
+          : "to_be_confirmed"),
+      symptomDiscoveryTimestamp: candidateDiscovery,
+      timelineSource: body.timelineSource ?? "family_reported",
       patientSummary: body.patientSummary || "Adult (field intake)",
       incidentTranscript: body.incidentTranscript || "",
       symptoms: body.symptoms,
-      consciousness: body.consciousness,
-      breathing: body.breathing,
+      vitals: body.vitals ?? {
+        consciousness: body.consciousness || "unknown",
+        breathing: body.breathing || "unknown",
+      },
       fastCheck: body.fastCheck,
       completedActions: Array.isArray(body.completedActions)
         ? body.completedActions
@@ -53,10 +110,20 @@ export async function POST(request: Request) {
       bypassedHospitalSummary: body.bypassedHospitalSummary ?? null,
     });
 
-    return NextResponse.json({ handover }, { status: 201 });
+    // Issue a case-scoped bystander capability token bound strictly to this handover ID
+    const bystanderToken = await issueSignedToken({
+      sub: `bystander:${handover.id}`,
+      role: "bystander",
+      caseId: handover.id,
+    });
+
+    return NextResponse.json(
+      { handover, bystanderToken },
+      { status: 201 }
+    );
   } catch {
     return NextResponse.json(
-      { error: "Failed to create ER handover." },
+      { error: "Failed to create handover brief." },
       { status: 500 }
     );
   }

@@ -5,7 +5,7 @@ import {
   matchMedicationsFromText,
   mergeMedications,
 } from "./medications";
-import { classifyEmergencyOffline } from "./protocols";
+import { classifyEmergencyOffline, normalizeEmergencyCategory } from "./protocols";
 import type {
   AIMode,
   EmergencyCategory,
@@ -16,15 +16,6 @@ import type {
 
 const GEMINI_ENDPOINT =
   "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
-
-const VALID_CATEGORIES: EmergencyCategory[] = [
-  "stroke",
-  "cardiac",
-  "trauma",
-  "anaphylaxis",
-  "snakebite",
-  "choking",
-];
 
 export function getAiMode(): AIMode {
   return process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0
@@ -67,13 +58,17 @@ function parseDemographicsOffline(text: string): {
   let age = "Adult (age unconfirmed)";
   const ageMatch = lower.match(/(\d{1,3})\s*(?:-?\s*year-?\s*old|yo|y\/o|m\b|f\b)/i);
   if (ageMatch) {
-    age = `${ageMatch[1]} yrs`;
-  } else if (lower.includes("father") || lower.includes("grandpa") || lower.includes("elderly")) {
-    age = "Older Adult (~65-75 yrs est.)";
-  } else if (lower.includes("mother") || lower.includes("grandma")) {
-    age = "Older Adult (~65-75 yrs est.)";
+    age = `${ageMatch[1]} yrs (reported)`;
+  } else if (
+    lower.includes("father") ||
+    lower.includes("grandpa") ||
+    lower.includes("elderly") ||
+    lower.includes("mother") ||
+    lower.includes("grandma")
+  ) {
+    age = "Older Adult (age unconfirmed)";
   } else if (lower.includes("child") || lower.includes("kid") || lower.includes("toddler")) {
-    age = "Pediatric";
+    age = "Pediatric (age unconfirmed)";
   }
 
   let sex = "Unspecified";
@@ -97,23 +92,26 @@ function extractSymptomsOffline(text: string): string[] {
   const candidates = [
     ["slurred speech", "Slurred speech"],
     ["slurring", "Slurred speech"],
-    ["droop", "Facial drooping"],
+    ["droop", "Facial asymmetry / droop"],
     ["arm", "Arm weakness / unable to lift"],
     ["weakness", "Focal limb weakness"],
-    ["chest pain", "Acute chest pain / pressure"],
-    ["sweat", "Diaphoresis / cold sweat"],
+    ["chest pain", "Chest pain / discomfort"],
+    ["chest pressure", "Chest pressure"],
+    ["sweat", "Diaphoresis / sweating"],
     ["shortness of breath", "Shortness of breath"],
-    ["unresponsive", "Unresponsive / altered consciousness"],
+    ["unresponsive", "Unresponsive"],
     ["not breathing", "Absent normal breathing"],
-    ["bleeding", "Active hemorrhage"],
-    ["spurting", "Pulsatile arterial bleeding"],
+    ["no pulse", "No reported pulse"],
+    ["breathing normally", "Breathing normally while unresponsive"],
+    ["bleeding", "Active bleeding"],
+    ["spurting", "Rapid / pulsatile bleeding"],
     ["laceration", "Deep laceration"],
-    ["swelling", "Rapid progressive swelling"],
-    ["hives", "Generalized hives / urticaria"],
+    ["swelling", "Progressive swelling"],
+    ["hives", "Hives / skin reaction"],
     ["throat", "Airway / throat tightness"],
     ["choking", "Airway obstruction / choking"],
-    ["snake", "Suspected venomous bite"],
-    ["ankle", "Lower-extremity bite site"],
+    ["snake", "Reported snakebite"],
+    ["ankle", "Lower-extremity site"],
   ] as const;
 
   const found = new Set<string>();
@@ -135,7 +133,7 @@ export function extractTriageFactsOffline(
   const lower = text.toLowerCase();
   const demo = parseDemographicsOffline(text);
   const onsetMinutesAgo = parseOnsetMinutesOffline(text);
-  const meds = matchMedicationsFromText(text, "voice_text");
+  const meds = matchMedicationsFromText(text, "voice_parsed_unconfirmed");
 
   const fastFindings: Partial<FastCheckState> = {};
   if (lower.includes("droop") || lower.includes("face")) fastFindings.faceDrooping = true;
@@ -146,12 +144,12 @@ export function extractTriageFactsOffline(
     fastFindings.speechDifficulty = true;
   }
 
-  const consciousness: TriageExtraction["consciousness"] = lower.includes("unresponsive") ||
-    lower.includes("unconscious")
-    ? "unresponsive"
-    : lower.includes("confused") || lower.includes("drowsy") || lower.includes("slurred")
-      ? "confused"
-      : "alert";
+  const consciousness: TriageExtraction["consciousness"] =
+    lower.includes("unresponsive") || lower.includes("unconscious")
+      ? "unresponsive"
+      : lower.includes("confused") || lower.includes("drowsy") || lower.includes("slurred")
+        ? "confused"
+        : "alert";
 
   const breathing: TriageExtraction["breathing"] = lower.includes("not breathing")
     ? "absent"
@@ -182,9 +180,10 @@ export function extractTriageFactsOffline(
     fastFindings: Object.keys(fastFindings).length > 0 ? fastFindings : undefined,
     summary:
       symptoms.length > 0
-        ? `Observed presentation: ${symptoms.join(", ")}.`
-        : "Urgent pre-hospital triage intake captured.",
+        ? `Bystander-reported observations: ${symptoms.join(", ")}.`
+        : "Pre-hospital intake observations captured (pending confirmation).",
     aiMode: "offline",
+    requiresUserConfirmation: true,
   };
 }
 
@@ -208,7 +207,7 @@ export async function extractTriageFacts(params: {
 STRICT SAFETY RULES:
 - NEVER diagnose diseases or prescribe treatments.
 - ONLY extract observable facts reported by the bystander into strict JSON.
-- Valid categories are strictly: "stroke", "cardiac", "trauma", "anaphylaxis", "snakebite", "choking".
+- Valid categories are strictly: "stroke", "cardiac_arrest", "cardiac_chest_pain", "trauma", "anaphylaxis", "snakebite", "choking", "unresponsive_breathing".
 
 Return JSON with keys:
 {
@@ -253,11 +252,12 @@ Bystander report: """${text.slice(0, 1500)}"""`;
     if (!raw) return offlineFallback;
 
     const parsed = JSON.parse(raw) as Partial<TriageExtraction>;
+    const normalizedParsedCat =
+      typeof parsed.category === "string"
+        ? normalizeEmergencyCategory(parsed.category)
+        : null;
     const safeCategory =
-      preferredCategory ??
-      (parsed.category && VALID_CATEGORIES.includes(parsed.category)
-        ? parsed.category
-        : offlineFallback.category);
+      preferredCategory ?? normalizedParsedCat ?? offlineFallback.category;
 
     return {
       category: safeCategory,
@@ -286,6 +286,7 @@ Bystander report: """${text.slice(0, 1500)}"""`;
       fastFindings: parsed.fastFindings || offlineFallback.fastFindings,
       summary: parsed.summary || offlineFallback.summary,
       aiMode: "gemini",
+      requiresUserConfirmation: true,
     };
   } catch {
     return offlineFallback;
@@ -301,6 +302,7 @@ export async function parseMedicationPhotoOrSample(params: {
   medications: MedicationItem[];
   extractedRawText: string;
   aiMode: AIMode;
+  ocrMethod: "sample_card" | "text_hint_fallback" | "gemini_ocr";
 }> {
   const { sampleScanId, imageBase64, imageMimeType, textHint } = params;
 
@@ -311,12 +313,13 @@ export async function parseMedicationPhotoOrSample(params: {
         medications: sample.detectedItems,
         extractedRawText: sample.rawTextHint,
         aiMode: await getAiModeAsync(),
+        ocrMethod: "sample_card",
       };
     }
   }
 
   const offlineMatches = textHint
-    ? matchMedicationsFromText(textHint, "scan")
+    ? matchMedicationsFromText(textHint, "text_hint")
     : [];
 
   const apiKey = await getGeminiApiKeyAsync();
@@ -327,8 +330,9 @@ export async function parseMedicationPhotoOrSample(params: {
         textHint ||
         (offlineMatches.length > 0
           ? offlineMatches.map((m) => m.name).join(", ")
-          : "Offline parser scanned input text/label."),
+          : "No medication text matched (Gemini OCR inactive without API key)."),
       aiMode: "offline",
+      ocrMethod: "text_hint_fallback",
     };
   }
 
@@ -375,8 +379,9 @@ Return strict JSON:
     if (!res.ok) {
       return {
         medications: offlineMatches,
-        extractedRawText: textHint || "Fallback offline medication match.",
+        extractedRawText: textHint || "Fallback text-hint medication match.",
         aiMode: "offline",
+        ocrMethod: "text_hint_fallback",
       };
     }
 
@@ -387,8 +392,9 @@ Return strict JSON:
     if (!raw) {
       return {
         medications: offlineMatches,
-        extractedRawText: textHint || "Fallback offline medication match.",
+        extractedRawText: textHint || "Fallback text-hint medication match.",
         aiMode: "offline",
+        ocrMethod: "text_hint_fallback",
       };
     }
 
@@ -416,7 +422,10 @@ Return strict JSON:
           genericName: matchedCatalog.genericName,
           drugClass: matchedCatalog.drugClass,
           dosage: item.dosage || matchedCatalog.defaultDosage,
-          source: "scan",
+          lastDoseWindow:
+            matchedCatalog.drugClass === "allergy" ? undefined : "unknown",
+          source: "gemini_ocr",
+          confirmedByUser: false,
         });
       } else if (item.name || item.genericName) {
         parsedItems.push({
@@ -427,25 +436,29 @@ Return strict JSON:
           genericName: item.genericName || item.name || "Unknown",
           drugClass: item.isAllergy ? "allergy" : "other",
           dosage: item.dosage,
-          source: "scan",
+          lastDoseWindow: item.isAllergy ? undefined : "unknown",
+          source: "gemini_ocr",
+          confirmedByUser: false,
         });
       }
     }
 
     const textMatchedFromRaw = parsed.rawText
-      ? matchMedicationsFromText(parsed.rawText, "scan")
+      ? matchMedicationsFromText(parsed.rawText, "gemini_ocr")
       : [];
 
     return {
       medications: mergeMedications(parsedItems, textMatchedFromRaw),
       extractedRawText: parsed.rawText || "Medication label parsed via Gemini Vision.",
       aiMode: "gemini",
+      ocrMethod: "gemini_ocr",
     };
   } catch {
     return {
       medications: offlineMatches,
-      extractedRawText: textHint || "Fallback offline medication match.",
+      extractedRawText: textHint || "Fallback text-hint medication match.",
       aiMode: "offline",
+      ocrMethod: "text_hint_fallback",
     };
   }
 }

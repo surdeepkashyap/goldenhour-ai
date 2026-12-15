@@ -3,15 +3,24 @@ import { parseMedicationPhotoOrSample } from "@/lib/ai-parser";
 import {
   evaluateMedicationHazards,
   matchMedicationsFromText,
-  mergeMedications,
+  reconcileMedications,
 } from "@/lib/medications";
-import { CLINICAL_PROTOCOLS } from "@/lib/protocols";
+import { normalizeEmergencyCategory } from "@/lib/protocols";
 import type { EmergencyCategory, MedicationItem } from "@/lib/types";
+
+const MAX_BASE64_LENGTH = 7_000_000; // ~5 MB binary image cap
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+]);
 
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
-      category?: EmergencyCategory;
+      category?: string;
       sampleScanId?: string;
       imageBase64?: string;
       imageMimeType?: string;
@@ -19,10 +28,28 @@ export async function POST(request: Request) {
       existingMedications?: MedicationItem[];
     };
 
+    if (body.imageBase64) {
+      if (body.imageBase64.length > MAX_BASE64_LENGTH) {
+        return NextResponse.json(
+          { error: "Uploaded image exceeds 5 MB limit." },
+          { status: 413 }
+        );
+      }
+      if (
+        body.imageMimeType &&
+        !ALLOWED_IMAGE_MIME_TYPES.has(body.imageMimeType.toLowerCase())
+      ) {
+        return NextResponse.json(
+          { error: "Unsupported image format. Use JPEG, PNG, or WebP." },
+          { status: 400 }
+        );
+      }
+    }
+
     const category: EmergencyCategory =
-      body.category && body.category in CLINICAL_PROTOCOLS
-        ? body.category
-        : "stroke";
+      (typeof body.category === "string" &&
+        normalizeEmergencyCategory(body.category)) ||
+      "stroke";
 
     const parsed = await parseMedicationPhotoOrSample({
       sampleScanId: body.sampleScanId,
@@ -32,26 +59,32 @@ export async function POST(request: Request) {
     });
 
     const extraFromText = body.textHint
-      ? matchMedicationsFromText(body.textHint, "manual")
+      ? matchMedicationsFromText(body.textHint, "manual_entry")
       : [];
 
-    const newlyDetected = mergeMedications(parsed.medications, extraFromText);
-    const mergedAll = mergeMedications(
+    const newlyDetected = reconcileMedications(
+      parsed.medications,
+      extraFromText
+    ).merged;
+
+    const reconciled = reconcileMedications(
       Array.isArray(body.existingMedications) ? body.existingMedications : [],
       newlyDetected
     );
-    const hazards = evaluateMedicationHazards(category, mergedAll);
+    const hazards = evaluateMedicationHazards(category, reconciled.merged);
 
     return NextResponse.json({
       newlyDetected,
-      medications: mergedAll,
+      medications: reconciled.merged,
+      medicationConflictNote: reconciled.conflictNote,
       hazards,
       extractedRawText: parsed.extractedRawText,
+      ocrMethod: parsed.ocrMethod,
       aiMode: parsed.aiMode,
     });
   } catch {
     return NextResponse.json(
-      { error: "Failed to scan medication." },
+      { error: "Failed to process medication details." },
       { status: 500 }
     );
   }

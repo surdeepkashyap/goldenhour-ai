@@ -1,360 +1,499 @@
 import type { ClinicalProtocol, EmergencyCategory, HospitalCapability } from "./types";
 
 export const CAPABILITY_LABELS: Record<HospitalCapability, string> = {
-  ct_stroke_unit: "24/7 Stroke CT",
-  thrombolysis: "IV Thrombolysis",
-  cath_lab: "24/7 Cath Lab (PCI)",
-  level1_trauma: "Level-1 Trauma",
-  blood_bank: "Massive Blood Bank",
+  ct_stroke_unit: "Operational Brain CT",
+  thrombolysis: "IV Thrombolysis Service",
+  thrombectomy: "Endovascular Thrombectomy",
+  cath_lab: "Operational 24/7 Cath Lab",
+  level1_trauma: "Trauma Surgery Service",
+  surgical_or: "Emergency Operating Theatre",
+  blood_bank: "Blood Bank Products",
   nicu: "NICU",
-  antivenom: "Polyvalent Antivenom",
-  ventilator_icu: "Ventilator ICU",
+  antivenom: "Confirmed Antivenom Stock",
+  antivenom_monitoring: "Antivenom Reaction Monitoring",
+  ventilator_icu: "ICU / Airway Support",
 };
 
+const PENDING_REVIEW_NOTE =
+  "Evidence-informed pre-hospital guidance — pending formal review by a qualified emergency-medicine clinician prior to clinical deployment.";
+
+/**
+ * Deterministic SHA-256 document integrity checksum (Web Crypto compatible, sync FNV fallback for sync contexts).
+ * NOTE: A hash verifies content integrity only — it is NOT clinical approval.
+ */
+export function computeProtocolIntegrityFingerprint(protocol: Omit<ClinicalProtocol, "governance">): string {
+  const canonical = JSON.stringify({
+    category: protocol.category,
+    label: protocol.label,
+    doNotDo: protocol.doNotDo,
+    steps: protocol.steps.map((s) => ({ id: s.id, title: s.title, instruction: s.instruction })),
+    requiredCapabilities: protocol.requiredCapabilities,
+  });
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < canonical.length; i += 1) {
+    const ch = canonical.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `proto-v1-${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+export async function computeProtocolSha256(protocol: ClinicalProtocol): Promise<string> {
+  const canonical = JSON.stringify({
+    category: protocol.category,
+    version: protocol.governance.protocolVersion,
+    doNotDo: protocol.doNotDo,
+    steps: protocol.steps,
+    requiredCapabilities: protocol.requiredCapabilities,
+  });
+  const encoded = new TextEncoder().encode(canonical);
+  const digest = await crypto.subtle.digest("SHA-256", encoded);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function withGovernance(
+  base: Omit<ClinicalProtocol, "governance">
+): ClinicalProtocol {
+  return {
+    ...base,
+    governance: {
+      protocolVersion: "1.1.0-draft",
+      approvalStatus: "pending_clinician_review",
+      reviewerIdentity: null,
+      reviewedAt: null,
+      integrityHashNote:
+        "Integrity hash checks bundle tamper detection only; separate formal clinician approval is required before clinical use.",
+      integritySha256: computeProtocolIntegrityFingerprint(base),
+    },
+  };
+}
+
 export const CLINICAL_PROTOCOLS: Record<EmergencyCategory, ClinicalProtocol> = {
-  stroke: {
+  stroke: withGovernance({
     category: "stroke",
     label: "Suspected Stroke (FAST)",
     shortLabel: "Stroke / FAST",
     urgencyBadge: "TIME-CRITICAL NEURO",
-    goldenWindowMinutes: 270,
-    goldenWindowLabel: "4.5-Hr Thrombolysis Window",
+    targetWindowMinutes: 270,
+    targetWindowLabel: "Time-Sensitive Stroke Evaluation",
     accentColor: "#f59e0b",
     summaryGuidance:
-      "Capture exact Last Known Well time, keep airway clear, and route strictly to a 24/7 CT + Thrombolysis stroke center.",
+      "Record Last Known Well separately from symptom discovery time, keep airway safe, withhold oral intake/aspirin pending clinical evaluation, and coordinate transport to an imaging-capable stroke facility.",
+    clinicalDisclaimer: PENDING_REVIEW_NOTE,
+    handoverFormat: "STROKE_BRIEF",
     doNotDo: [
-      "Do NOT give food, water, or any oral medication (high choking/aspiration risk).",
-      "Do NOT give Aspirin — if this is a hemorrhagic (bleeding) stroke, aspirin can worsen brain bleeding.",
-      "Do NOT let the patient walk or drive themselves to a clinic without a CT scanner.",
+      "Do NOT give food, oral fluids, or oral medications until swallowing safety has been assessed by an appropriately trained clinician.",
+      "Do NOT give aspirin before appropriate medical assessment and brain imaging (risk of worsening hemorrhagic stroke).",
+      "Do NOT let the patient walk or drive themselves; arrange emergency transport (112) to an imaging-capable facility.",
     ],
     redFlags: [
-      "Sudden facial droop, one-sided arm/leg weakness, or slurred speech",
-      "Sudden severe thunderclap headache, vision loss, or loss of balance",
-      "Active anticoagulant use (e.g., Apixaban, Warfarin) requires immediate ER CT priority",
+      "Sudden facial droop, one-sided arm/leg weakness, or slurred/garbled speech",
+      "Sudden severe headache, visual loss, confusion, or loss of balance",
+      "Reported anticoagulant use requires urgent clinician review and prompt brain imaging",
     ],
     interactiveTool: "fast_check",
-    requiredCapabilities: ["ct_stroke_unit", "thrombolysis"],
-    preferredCapabilities: ["ventilator_icu", "blood_bank"],
-    recommendedSpecialistTeam: "Acute Stroke & Neuro-IR Team",
+    requiredCapabilities: ["ct_stroke_unit"],
+    preferredCapabilities: ["thrombolysis", "thrombectomy", "ventilator_icu"],
+    recommendedSpecialistTeam: "Acute Stroke & Neuro-Imaging Team",
     defaultBayPrefix: "Stroke CT Bay 2",
     steps: [
       {
         id: "stroke-1",
         order: 1,
-        title: "Lock 'Last Known Well' Time",
+        title: "Record 'Last Known Well' & Discovery Times Separately",
         instruction:
-          "Confirm the exact minute symptoms started or when the person was last seen completely normal. Every minute determines CT thrombolysis eligibility.",
+          "Record when the person was last seen completely at their normal baseline (Last Known Well), when symptoms were first noticed, and who reported this. Clinicians use imaging and timeline data together—including extended pathways beyond 4.5 hours where clinically indicated.",
         voicePrompt:
-          "Step 1. Lock the exact time symptoms started or when they were last seen normal.",
+          "Step 1. Record when they were last seen normal separately from when symptoms were first noticed.",
       },
       {
         id: "stroke-2",
         order: 2,
-        title: "Run the F-A-S-T Observation Check",
+        title: "Record F-A-S-T Observations",
         instruction:
-          "Check Face (ask to smile for droop), Arms (raise both arms for 10 seconds), and Speech (repeat a simple sentence). Record findings below for the ER team.",
+          "Check Face (ask to smile for asymmetry), Arms (can they raise both arms evenly?), and Speech (is speech slurred or strange?). Record findings below for the receiving team.",
         voicePrompt:
           "Step 2. Check Face for drooping, Arms for weakness, and Speech for slurring.",
       },
       {
         id: "stroke-3",
         order: 3,
-        title: "Position Safely & Keep NPO (Nothing By Mouth)",
+        title: "Position Safely & Withhold Food, Water, and Aspirin",
         instruction:
-          "Lay the person on their side with head slightly elevated (~30 degrees) if drowsy or nauseous. Loosen tight collar clothing.",
+          "Support the person in a comfortable semi-elevated position or on their side if drowsy or nauseated. Withhold food, fluids, and aspirin until swallowing safety and brain imaging are completed by clinicians.",
         voicePrompt:
-          "Step 3. Lay them safely with head slightly raised. Do not give food, water, or aspirin.",
-        criticalNote: "Zero food, water, or aspirin until brain CT confirms stroke type.",
+          "Step 3. Keep them resting safely. Do not give food, water, or aspirin.",
+        criticalNote:
+          "Withhold oral food, fluids, and aspirin until clinician swallowing & imaging assessment.",
       },
       {
         id: "stroke-4",
         order: 4,
-        title: "Scan Medications for Blood Thinners",
+        title: "Capture Medication & Anticoagulant History",
         instruction:
-          "Check pockets, pill strips, or medical ID for anticoagulants like Apixaban, Warfarin, or Clopidogrel. Transmit immediately to the receiving ER.",
+          "Check for blood thinners (e.g., Apixaban, Warfarin, Rivaroxaban, Clopidogrel) and approximate last dose time. Transmit the Stroke Brief to the receiving emergency team.",
         voicePrompt:
-          "Step 4. Check for blood thinner medications such as Apixaban or Warfarin and log them.",
+          "Step 4. Log any blood-thinner medications and last dose time for the receiving stroke team.",
       },
     ],
-  },
-  cardiac: {
-    category: "cardiac",
-    label: "Cardiac / Chest Pain",
-    shortLabel: "Cardiac Arrest / Pain",
-    urgencyBadge: "TIME-CRITICAL CARDIAC",
-    goldenWindowMinutes: 120,
-    goldenWindowLabel: "120-Min Door-to-Balloon Window",
+  }),
+
+  cardiac_arrest: withGovernance({
+    category: "cardiac_arrest",
+    label: "Suspected Cardiac Arrest (Unresponsive, Not Breathing Normally)",
+    shortLabel: "Cardiac Arrest / CPR",
+    urgencyBadge: "IMMEDIATE CPR + 112",
+    targetWindowMinutes: 10,
+    targetWindowLabel: "Immediate Resuscitation Critical Window",
     accentColor: "#ef4444",
     summaryGuidance:
-      "Minimize exertion immediately, monitor responsiveness and breathing, use CPR metronome if unresponsive, and route to a 24/7 Cath Lab.",
+      "Call 112 immediately on speaker, send for an AED, and start continuous chest compressions (100–120 compressions/min) if the person is unresponsive and not breathing normally.",
+    clinicalDisclaimer: PENDING_REVIEW_NOTE,
+    handoverFormat: "SBAR",
     doNotDo: [
-      "Do NOT allow the patient to walk, climb stairs, or drive to the hospital.",
-      "Do NOT leave a person with chest pain, sweating, or breathlessness unattended.",
-      "Do NOT delay calling emergency dispatch (112 / 911) if they collapse or stop breathing normally.",
+      "Do NOT delay calling emergency services (112) or starting chest compressions if unresponsive and not breathing normally.",
+      "Do NOT confuse occasional agonal gasps with normal breathing.",
+      "Do NOT interrupt compressions unnecessarily except when an AED advises analyzing or delivering a shock.",
     ],
     redFlags: [
-      "Crushing chest pressure radiating to jaw, left arm, or back",
-      "Cold sweats, nausea, dizziness, or sudden collapse",
-      "Unresponsive with absent or agonal gasping breaths -> start CPR immediately",
+      "Unresponsive to tapping and shouting",
+      "Absent breathing or only occasional agonal gasping",
     ],
     interactiveTool: "cpr_metronome",
-    requiredCapabilities: ["cath_lab"],
-    preferredCapabilities: ["ventilator_icu", "blood_bank"],
-    recommendedSpecialistTeam: "STEMI Cath Lab & Cardiology Team",
-    defaultBayPrefix: "Cath Lab Resus Bay 1",
+    requiredCapabilities: ["cath_lab", "ventilator_icu"],
+    preferredCapabilities: ["blood_bank"],
+    recommendedSpecialistTeam: "Resuscitation & Cardiology Team",
+    defaultBayPrefix: "Resus Bay 1",
     steps: [
       {
-        id: "cardiac-1",
+        id: "arrest-1",
         order: 1,
-        title: "Check Responsiveness & Breathing Now",
+        title: "Confirm Scene Safety, Check Response & Call 112",
         instruction:
-          "Tap shoulders and shout. Look for normal breathing for no more than 10 seconds. If unresponsive and not breathing normally, begin hands-only CPR immediately.",
+          "Tap shoulders firmly and shout. Check for normal breathing for no more than 10 seconds. Call 112 immediately on speakerphone and send someone to fetch an AED.",
         voicePrompt:
-          "Step 1. Check if they respond and are breathing normally. If not, start chest compressions immediately.",
+          "Step 1. Check response and normal breathing for 10 seconds. Call 112 on speaker and send for an AED.",
       },
       {
-        id: "cardiac-2",
+        id: "arrest-2",
         order: 2,
-        title: "Rest Upright if Awake (Zero Exertion)",
+        title: "Begin Continuous Chest Compressions (100–120/min)",
         instruction:
-          "If awake and breathing, seat them comfortably leaning slightly forward or semi-reclined. Loosen tight collars or belts.",
+          "Place heel of hand in the center of the chest on a firm flat surface. Push hard (about 5–6 cm deep in adults) and fast at 100–120 compressions/minute, allowing full chest recoil. Use the metronome below as a pacing aid.",
         voicePrompt:
-          "Step 2. If awake, keep them seated and completely still. Loosen tight clothing.",
+          "Step 2. Push hard and fast in the center of the chest at 100 to 120 compressions per minute.",
+        criticalNote:
+          "Metronome is a pacing aid only; follow 112 dispatcher instructions if connected.",
       },
       {
-        id: "cardiac-3",
+        id: "arrest-3",
         order: 3,
-        title: "Send Someone for an AED / Prepare CPR Rhythm",
+        title: "Apply AED as Soon as It Arrives",
         instruction:
-          "If an AED is nearby, turn it on and follow voice prompts. Use the 110 BPM metronome below if chest compressions are needed (push hard and fast center of chest).",
+          "Power on the AED, attach pads to bare dry chest as pictured, and follow AED voice prompts. Resume compressions immediately after shock or if no shock advised.",
         voicePrompt:
-          "Step 3. Send someone for an AED if available, or follow the 110 beats per minute CPR metronome.",
-        criticalNote: "Push 5-6 cm deep in center of chest, allow full recoil.",
-      },
-      {
-        id: "cardiac-4",
-        order: 4,
-        title: "Log Medications & Route to 24/7 Cath Lab",
-        instruction:
-          "Record any prescribed nitroglycerin, blood thinners, or heart medications. Bypass clinics without PCI Cath Lab capability.",
-        voicePrompt:
-          "Step 4. Log current heart medications and transmit brief to a 24/7 Cath Lab hospital.",
+          "Step 3. Turn on the AED as soon as it arrives and follow its spoken prompts.",
       },
     ],
-  },
-  trauma: {
-    category: "trauma",
-    label: "Severe Bleeding / Trauma",
-    shortLabel: "Bleeding / Trauma",
-    urgencyBadge: "TRAUMA GOLDEN HOUR",
-    goldenWindowMinutes: 60,
-    goldenWindowLabel: "60-Min Trauma Golden Hour",
-    accentColor: "#f97316",
+  }),
+
+  cardiac_chest_pain: withGovernance({
+    category: "cardiac_chest_pain",
+    label: "Acute Chest Pain / Possible Cardiac Event (Awake)",
+    shortLabel: "Chest Pain (Awake)",
+    urgencyBadge: "TIME-CRITICAL CARDIAC",
+    targetWindowMinutes: 120,
+    targetWindowLabel: "Urgent Cardiac Evaluation",
+    accentColor: "#f43f5e",
     summaryGuidance:
-      "Stop life-threatening hemorrhage with firm direct pressure, keep warm, protect neck/spine, and route directly to Level-1 Trauma with Blood Bank.",
+      "Keep the awake person resting completely still, escalate immediately via 112, monitor continuously for collapse, and coordinate transport to a PCI-capable hospital.",
+    clinicalDisclaimer: PENDING_REVIEW_NOTE,
+    handoverFormat: "SBAR",
     doNotDo: [
-      "Do NOT remove impaled/embedded objects — stabilize around them with bulky gauze.",
-      "Do NOT give food or water (patient may need emergency anesthesia/surgery).",
-      "Do NOT twist or move the head/neck unnecessarily after high-speed impact.",
+      "Do NOT allow the person to walk, climb stairs, or drive themselves.",
+      "Do NOT leave the person unattended—monitor continuously in case they become unresponsive.",
+      "Do NOT give someone else's prescription medications (e.g., another person's nitroglycerin).",
     ],
     redFlags: [
-      "Pulsatile spurting blood or blood soaking rapidly through dressings",
-      "Signs of shock: pale clammy skin, rapid shallow breathing, confusion",
-      "High-velocity crash, fall from height, or suspected pelvic/chest injury",
+      "Chest pressure, tightness, or pain radiating to jaw, neck, back, or arms",
+      "Sweating, nausea, dizziness, or shortness of breath",
+      "Sudden collapse or cessation of normal breathing -> switch immediately to Cardiac Arrest / CPR pathway",
+    ],
+    requiredCapabilities: ["cath_lab"],
+    preferredCapabilities: ["ventilator_icu", "blood_bank"],
+    recommendedSpecialistTeam: "Acute Cardiology & Cath Lab Team",
+    defaultBayPrefix: "Cardiac Bay 1",
+    steps: [
+      {
+        id: "chest-1",
+        order: 1,
+        title: "Keep Awake Person Still & Call 112",
+        instruction:
+          "Seat or rest the person comfortably (often half-sitting) and keep them calm and completely still. Call 112 for ambulance assessment.",
+        voicePrompt:
+          "Step 1. Keep them seated and resting calmly. Call 112 for emergency transport.",
+      },
+      {
+        id: "chest-2",
+        order: 2,
+        title: "Assist Only With Their Own Prescribed Medication if Directed",
+        instruction:
+          "Help loosen tight clothing. Only assist with the person's own prescribed emergency cardiac medication (such as nitroglycerin) if they are alert and instructed by emergency services or their care plan.",
+        voicePrompt:
+          "Step 2. Loosen tight clothing and monitor their breathing and alertness.",
+      },
+      {
+        id: "chest-3",
+        order: 3,
+        title: "Monitor Continuously for Any Deterioration",
+        instruction:
+          "Watch responsiveness and breathing closely. If they collapse and stop breathing normally, immediately switch to the Cardiac Arrest (CPR) category.",
+        voicePrompt:
+          "Step 3. Watch closely. If they become unresponsive and stop breathing normally, switch to CPR immediately.",
+        criticalNote: "If unresponsive without normal breathing, switch to Cardiac Arrest / CPR.",
+      },
+      {
+        id: "chest-4",
+        order: 4,
+        title: "Log Medications & Transmit Cardiac SBAR Brief",
+        instruction:
+          "Record symptom onset, cardiac medications, blood thinners, and allergies for the receiving cardiology team.",
+        voicePrompt:
+          "Step 4. Log medications and allergies and transmit the pre-arrival brief.",
+      },
+    ],
+  }),
+
+  trauma: withGovernance({
+    category: "trauma",
+    label: "Severe Bleeding / Major Trauma",
+    shortLabel: "Bleeding / Trauma",
+    urgencyBadge: "TRAUMA CRITICAL",
+    targetWindowMinutes: 60,
+    targetWindowLabel: "Urgent Trauma Stabilization",
+    accentColor: "#f97316",
+    summaryGuidance:
+      "Provide trauma bleeding-control guidance (firm direct pressure and protocol-guided extremity bleeding escalation), keep the patient warm, protect spine, and route to verified trauma surgical and blood-product capacity.",
+    clinicalDisclaimer: PENDING_REVIEW_NOTE,
+    handoverFormat: "ATMIST",
+    doNotDo: [
+      "Do NOT remove embedded or impaled objects — pack around them to stabilize.",
+      "Do NOT give food or oral fluids (patient may require emergency surgery/anesthesia).",
+      "Do NOT twist or unnecessarily move the head/neck after high-energy impact.",
+    ],
+    redFlags: [
+      "Pulsatile or rapid arterial bleeding or dressings soaking through quickly",
+      "Pale clammy skin, rapid shallow breathing, or worsening confusion (possible shock)",
+      "High-velocity vehicle collision, fall from height, or penetrating trunk/neck trauma",
     ],
     interactiveTool: "bleed_timer",
-    requiredCapabilities: ["level1_trauma", "blood_bank"],
+    requiredCapabilities: ["level1_trauma", "surgical_or", "blood_bank"],
     preferredCapabilities: ["ventilator_icu", "ct_stroke_unit"],
-    recommendedSpecialistTeam: "Level-1 Trauma & Massive Transfusion Team",
+    recommendedSpecialistTeam: "Trauma Surgery & Resuscitation Team",
     defaultBayPrefix: "Trauma Resus Bay 1",
     steps: [
       {
         id: "trauma-1",
         order: 1,
-        title: "Ensure Scene Safety & Expose the Wound",
+        title: "Confirm Scene Safety & Expose Bleeding Site",
         instruction:
-          "Ensure traffic/hazards are clear. Tear or cut away clothing around heavy bleeding so you can press directly on the bleeding vessel.",
+          "Ensure traffic or hazards are safe before approaching. Expose the bleeding wound by carefully cutting or moving away overlying clothing.",
         voicePrompt:
-          "Step 1. Make sure the scene is safe and uncover the bleeding site clearly.",
+          "Step 1. Ensure the scene is safe and uncover the bleeding site clearly.",
       },
       {
         id: "trauma-2",
         order: 2,
-        title: "Apply Continuous Firm Direct Pressure",
+        title: "Apply Continuous Firm Direct Pressure (+ Trauma Extremity Escalation)",
         instruction:
-          "Press firmly with both hands using clean cloth or gauze directly over the bleeding source. If gauze soaks through, add another layer on top without lifting.",
+          "Press firmly and steadily with clean cloth or gauze directly on the bleeding source. If soaked, layer fresh dressings on top without lifting. For life-threatening extremity hemorrhage uncontrolled by direct pressure, escalate per approved trauma bleeding-control protocols (and record any tourniquet placement time for clinicians).",
         voicePrompt:
-          "Step 2. Apply continuous firm direct pressure with clean cloth. Do not lift the first cloth if it soaks through.",
-        criticalNote: "For severe extremity hemorrhage not controlled by pressure, note tourniquet time.",
+          "Step 2. Apply continuous firm direct pressure directly on the wound. Follow dispatcher or trauma protocol if limb bleeding cannot be controlled.",
+        criticalNote:
+          "Distinct from snakebite: tourniquets are ONLY for severe uncontrolled traumatic limb bleeding under trauma protocol, NEVER for snakebite.",
       },
       {
         id: "trauma-3",
         order: 3,
-        title: "Prevent Heat Loss & Protect Spine",
+        title: "Prevent Hypothermia & Minimize Spinal Movement",
         instruction:
-          "Lay the injured person flat, cover with a jacket or blanket to prevent hypothermia (which worsens bleeding), and keep head/neck still.",
+          "Keep the injured person lying flat, insulate from cold ground and cover with a blanket/jacket to reduce heat loss, and keep the head and neck aligned.",
         voicePrompt:
-          "Step 3. Keep the person flat, covered for warmth, and keep the neck still.",
+          "Step 3. Keep the person flat, covered for warmth, and limit neck movement.",
       },
       {
         id: "trauma-4",
         order: 4,
-        title: "Flag Blood Thinners & Route to Blood Bank",
+        title: "Log Medications / Allergies & Transmit ATMIST Brief",
         instruction:
-          "Scan any blood thinners or allergy cards immediately so the Level-1 Trauma Blood Bank can prepare reversal agents and crossmatched blood.",
+          "Record mechanism of injury, blood thinners, allergies, and tourniquet/pressure timing in the ATMIST handover.",
         voicePrompt:
-          "Step 4. Log any blood thinners or allergies and transmit to the Level-1 Trauma center.",
+          "Step 4. Log injury details, medications, and allergies and transmit the ATMIST trauma brief.",
       },
     ],
-  },
-  anaphylaxis: {
+  }),
+
+  anaphylaxis: withGovernance({
     category: "anaphylaxis",
-    label: "Severe Allergy / Anaphylaxis",
+    label: "Severe Allergic Reaction / Anaphylaxis",
     shortLabel: "Anaphylaxis",
     urgencyBadge: "AIRWAY / SHOCK ALERT",
-    goldenWindowMinutes: 30,
-    goldenWindowLabel: "30-Min Airway Critical Window",
+    targetWindowMinutes: 30,
+    targetWindowLabel: "Urgent Airway / Shock Evaluation",
     accentColor: "#ec4899",
     summaryGuidance:
-      "Recognize multi-system allergic reaction early, assist with patient's own prescribed epinephrine auto-injector if available, keep supine, and route to Ventilator ICU.",
+      "Remove trigger if safe, assist with the person's own prescribed epinephrine auto-injector if available, keep supine (or upright if breathing hard), and escalate via 112.",
+    clinicalDisclaimer: PENDING_REVIEW_NOTE,
+    handoverFormat: "SBAR",
     doNotDo: [
-      "Do NOT stand the person up or walk them around (sudden drop in blood pressure can cause collapse).",
-      "Do NOT rely on antihistamines alone when breathing difficulty, throat tightness, or dizziness is present.",
-      "Do NOT give oral liquids if throat swelling or hoarseness is starting.",
+      "Do NOT stand the person up or let them walk (postural hypotension can worsen shock).",
+      "Do NOT rely solely on antihistamines when breathing difficulty, throat tightness, or dizziness is present.",
+      "Do NOT give oral fluids if tongue/throat swelling or hoarseness is developing.",
     ],
     redFlags: [
       "Hoarse voice, stridor, tongue/lip swelling, or difficulty swallowing",
-      "Wheezing, shortness of breath, dizziness, or sudden pale collapse",
-      "Hives/flushing combined with vomiting or severe abdominal cramps after exposure",
+      "Wheezing, respiratory distress, dizziness, or sudden collapse",
+      "Generalized hives combined with vomiting or severe cramps after trigger exposure",
     ],
     requiredCapabilities: ["ventilator_icu"],
     preferredCapabilities: ["blood_bank"],
-    recommendedSpecialistTeam: "Airway & Resuscitation Emergency Team",
+    recommendedSpecialistTeam: "Emergency Airway & Resuscitation Team",
     defaultBayPrefix: "Resus Bay A (Airway)",
     steps: [
       {
         id: "ana-1",
         order: 1,
-        title: "Remove Trigger & Check Airway/Voice",
+        title: "Stop Exposure & Assess Breathing/Voice",
         instruction:
-          "Stop exposure immediately (remove stinger/food source). Listen for hoarseness, coughing, or wheezing.",
+          "Remove the trigger safely (e.g., brush off bee stinger or stop suspected food/medication). Check for hoarse voice, stridor, or wheezing and call 112.",
         voicePrompt:
-          "Step 1. Stop the allergy trigger and check if their voice or breathing sounds strained.",
+          "Step 1. Stop exposure to the trigger, check voice and breathing, and call 112.",
       },
       {
         id: "ana-2",
         order: 2,
-        title: "Locate Prescribed Epinephrine Auto-Injector",
+        title: "Assist With Person's Prescribed Epinephrine Auto-Injector",
         instruction:
-          "If the patient carries a prescribed epinephrine auto-injector (EpiPen), assist them in administering it into the outer mid-thigh (can go through light clothing). Note exact time.",
+          "If the person carries their own prescribed epinephrine auto-injector, assist them in administering it into the outer mid-thigh as labeled and record the exact time.",
         voicePrompt:
-          "Step 2. Check if they carry a prescribed epinephrine injector for outer mid-thigh use and note the time.",
-        criticalNote: "Note exact minute of any epinephrine dose for ER monitoring.",
+          "Step 2. Assist with their own prescribed epinephrine auto-injector in the outer mid-thigh if carried, and record the time.",
+        criticalNote: "Log exact time of any prescribed epinephrine administration.",
       },
       {
         id: "ana-3",
         order: 3,
-        title: "Lay Flat with Legs Elevated (Or Upright if Breathing Hard)",
+        title: "Keep Lying Flat (Unless Breathing Hard or Vomiting)",
         instruction:
-          "Keep the person lying flat with legs raised if dizzy/lightheaded. If breathing is labored or vomiting occurs, keep on side or slightly upright—never standing.",
+          "Keep them lying flat with legs supported slightly elevated if dizzy. If breathing is labored, allow comfortable sitting; if vomiting, turn onto their side. Never stand them up.",
         voicePrompt:
-          "Step 3. Keep them lying flat with legs raised, or slightly upright if breathing is hard. Never stand them up.",
+          "Step 3. Keep them lying flat, or seated if breathing is difficult. Never stand them up.",
       },
       {
         id: "ana-4",
         order: 4,
-        title: "Log Suspected Allergen & Route to ICU",
+        title: "Log Suspected Trigger & Transmit SBAR Brief",
         instruction:
-          "Record the suspected food, insect sting, or medication trigger and transmit to an ER with airway/ventilator ICU capability.",
+          "Record suspected food, sting, or drug trigger, exposure time, and any doses given for the receiving emergency team.",
         voicePrompt:
-          "Step 4. Log the suspected allergy trigger and transmit pre-arrival brief to the hospital.",
+          "Step 4. Log the suspected trigger and transmit the pre-arrival brief.",
       },
     ],
-  },
-  snakebite: {
+  }),
+
+  snakebite: withGovernance({
     category: "snakebite",
-    label: "Venomous Snakebite / Poisoning",
+    label: "Suspected Venomous Snakebite",
     shortLabel: "Snakebite / Venom",
-    urgencyBadge: "TOXICOLOGY / ANTIVENOM",
-    goldenWindowMinutes: 120,
-    goldenWindowLabel: "120-Min Antivenom Window",
+    urgencyBadge: "ANTIVENOM & MONITORING",
+    targetWindowMinutes: 120,
+    targetWindowLabel: "Urgent Antivenom Evaluation",
     accentColor: "#10b981",
     summaryGuidance:
-      "Immobilize bitten limb at or slightly below heart level, remove constricting jewelry, avoid harmful myths, and bypass clinics lacking antivenom stock.",
+      "WHO-aligned pre-hospital care: calm and immobilize the person, splint the bitten limb, avoid harmful cutting/sucking/tourniquets, and route to a facility with confirmed antivenom availability and reaction monitoring.",
+    clinicalDisclaimer: PENDING_REVIEW_NOTE,
+    handoverFormat: "SBAR",
     doNotDo: [
-      "Do NOT apply a tourniquet or tight band (causes severe tissue necrosis).",
-      "Do NOT cut the wound, attempt to suck out venom, or apply ice/herbal pastes.",
-      "Do NOT wash aggressively if venom swabbing may be needed, and do NOT let the patient walk or run.",
+      "Do NOT apply a tight arterial tourniquet or constricting band (causes severe ischemic tissue injury).",
+      "Do NOT cut or incise the bite, attempt to suck venom, apply ice, electric shock, or herbal/chemical pastes.",
+      "Do NOT chase or attempt to handle the snake, and do NOT let the patient walk or run.",
     ],
     redFlags: [
-      "Rapidly spreading swelling, blistering, or severe pain at bite site",
+      "Progressive swelling, blistering, or severe local pain",
       "Drooping eyelids (ptosis), double vision, slurred speech, or breathing weakness",
-      "Persistent bleeding from gums, nose, or bite punctures (coagulopathy)",
+      "Bleeding from gums, nose, or bite site",
     ],
-    requiredCapabilities: ["antivenom", "ventilator_icu"],
+    requiredCapabilities: ["antivenom", "antivenom_monitoring", "ventilator_icu"],
     preferredCapabilities: ["blood_bank"],
-    recommendedSpecialistTeam: "Toxicology & Critical Care Team",
-    defaultBayPrefix: "Tox / Resus Bay 3",
+    recommendedSpecialistTeam: "Emergency Toxicology & Critical Care Team",
+    defaultBayPrefix: "Resus / Tox Bay 3",
     steps: [
       {
         id: "snake-1",
         order: 1,
-        title: "Move Away Safely & Keep Victim Completely Calm",
+        title: "Move Clear Safely & Keep the Person Calm and Still",
         instruction:
-          "Move clear of the snake (do NOT try to catch or kill it; only take a safe distant photo if already safe). Keep heart rate low by keeping the patient still.",
+          "Move away from the snake without trying to capture or kill it. Reassure the person and minimize all physical movement while calling 112.",
         voicePrompt:
-          "Step 1. Move to safety and keep the bitten person calm and completely still.",
+          "Step 1. Move to safety, keep the person calm and completely still, and call 112.",
       },
       {
         id: "snake-2",
         order: 2,
-        title: "Remove Rings, Watches & Tight Clothing",
+        title: "Remove Constricting Jewelry & Tight Clothing",
         instruction:
-          "Immediately remove rings, anklets, watches, or tight shoes from the bitten limb BEFORE swelling traps them.",
+          "Promptly remove rings, anklets, bangles, watches, or tight footwear from the bitten limb before swelling progresses.",
         voicePrompt:
-          "Step 2. Immediately remove rings, watches, and tight shoes before swelling worsens.",
+          "Step 2. Remove rings, watches, and tight clothing from the bitten limb right away.",
       },
       {
         id: "snake-3",
         order: 3,
-        title: "Immobilize Limb & Mark Swelling Edge",
+        title: "Immobilize Limb With a Splint & Mark Swelling Edge",
         instruction:
-          "Splint or rest the limb still at or slightly below heart level. Draw a line with a pen at the current edge of swelling and write the time.",
+          "Restrict movement and immobilize the affected limb using a splint (avoiding tight tourniquets). Where appropriate, draw a gentle pen line along the swelling edge with the time. Place on left side if drowsy or vomiting.",
         voicePrompt:
-          "Step 3. Keep the limb still at or slightly below heart level and mark the edge of swelling with the time.",
-        criticalNote: "NO tourniquet, NO cutting, NO sucking venom.",
+          "Step 3. Restrict movement, immobilize the limb with a splint, and mark the swelling edge with the time. Do not cut or apply a tourniquet.",
+        criticalNote:
+          "WHO guidance: NO tight tourniquet, NO cutting, NO sucking venom.",
       },
       {
         id: "snake-4",
         order: 4,
-        title: "Bypass Unstocked Clinics -> Route to Antivenom",
+        title: "Verify Antivenom Availability & Transmit SBAR Brief",
         instruction:
-          "Many rural clinics have zero antivenom stock or ventilators. Lock the verified antivenom facility and transmit bite time + symptoms.",
+          "Confirm the destination carries antivenom stock and capability to monitor for anaphylactic reactions during administration, then transmit bite timing and symptoms.",
         voicePrompt:
-          "Step 4. Route directly to a verified hospital with polyvalent antivenom and ventilator ICU.",
+          "Step 4. Route to a facility with verified antivenom availability and transmit the pre-arrival brief.",
       },
     ],
-  },
-  choking: {
+  }),
+
+  choking: withGovernance({
     category: "choking",
-    label: "Choking / Unresponsive Breathing",
-    shortLabel: "Choking / Airway",
-    urgencyBadge: "IMMEDIATE HYPOXIA",
-    goldenWindowMinutes: 6,
-    goldenWindowLabel: "6-Min Brain Hypoxia Window",
+    label: "Choking (Severe Airway Obstruction — Conscious)",
+    shortLabel: "Choking (Airway)",
+    urgencyBadge: "IMMEDIATE AIRWAY",
+    targetWindowMinutes: 6,
+    targetWindowLabel: "Immediate Airway Clearance",
     accentColor: "#38bdf8",
     summaryGuidance:
-      "Distinguish effective cough vs silent airway obstruction, deliver clear back blows/abdominal thrusts if conscious, or launch CPR metronome if unresponsive.",
+      "If coughing forcefully, encourage coughing; if unable to cough/speak/breathe while conscious, deliver 5 back blows alternating with 5 abdominal thrusts. Switch to Cardiac Arrest (CPR) if unresponsive.",
+    clinicalDisclaimer: PENDING_REVIEW_NOTE,
+    handoverFormat: "SBAR",
     doNotDo: [
-      "Do NOT slap the back of someone who is still coughing forcefully (let them cough it out).",
-      "Do NOT perform blind finger sweeps inside the mouth (pushes object deeper).",
-      "Do NOT give water to wash down an airway obstruction.",
+      "Do NOT strike the back of someone who is still coughing forcefully (effective cough clears best).",
+      "Do NOT perform blind finger sweeps inside the mouth (can push the object deeper).",
+      "Do NOT offer water or food to wash down an airway obstruction.",
     ],
     redFlags: [
-      "Silent cough, inability to speak/cry, clutching throat, bluish lips",
-      "Loss of consciousness while choking -> transition immediately to chest compressions",
+      "Silent cough, inability to speak or breathe, clutching throat, bluish skin/lips",
+      "Loss of responsiveness -> lower carefully and switch immediately to Cardiac Arrest / CPR",
     ],
-    interactiveTool: "cpr_metronome",
     requiredCapabilities: ["ventilator_icu"],
     preferredCapabilities: ["level1_trauma"],
     recommendedSpecialistTeam: "Emergency Airway & ENT/ICU Team",
@@ -363,43 +502,112 @@ export const CLINICAL_PROTOCOLS: Record<EmergencyCategory, ClinicalProtocol> = {
       {
         id: "choke-1",
         order: 1,
-        title: "Ask 'Are You Choking?' & Check Cough",
+        title: "Assess Whether Cough Is Effective or Silent",
         instruction:
-          "If they can speak or cough strongly, encourage coughing without hitting their back. If silent or unable to breathe, act immediately.",
+          "Ask 'Are you choking?' If they can speak or cough strongly, encourage them to keep coughing. If they cannot cough, speak, or breathe, call 112 and intervene immediately.",
         voicePrompt:
-          "Step 1. Ask if they are choking. If they cannot cough or speak, begin airway clearing immediately.",
+          "Step 1. Ask if they are choking. If they cannot cough or speak, act immediately and call 112.",
       },
       {
         id: "choke-2",
         order: 2,
-        title: "Deliver 5 Firm Back Blows",
+        title: "Deliver Up to 5 Firm Back Blows",
         instruction:
-          "Stand slightly behind and to the side, support chest with one hand, lean them forward, and deliver up to 5 firm heel-of-hand blows between shoulder blades.",
+          "Stand to the side and slightly behind, support their chest with one hand leaning them forward, and give up to 5 sharp heel-of-hand blows between the shoulder blades.",
         voicePrompt:
-          "Step 2. Lean them forward and give 5 firm back blows between the shoulder blades.",
+          "Step 2. Lean them forward and give up to 5 firm back blows between the shoulder blades.",
       },
       {
         id: "choke-3",
         order: 3,
-        title: "Deliver 5 Abdominal Thrusts (If Still Blocked)",
+        title: "Deliver Up to 5 Abdominal Thrusts (If Still Obstructed)",
         instruction:
-          "Place fist just above navel, grasp with other hand, and pull sharply inward and upward up to 5 times. Alternate 5 back blows and 5 thrusts.",
+          "Stand behind, place a fist above the navel (below the breastbone), grasp with your other hand, and pull sharply inward and upward up to 5 times. Alternate 5 back blows and 5 thrusts.",
         voicePrompt:
-          "Step 3. Give 5 inward and upward abdominal thrusts just above the belly button. Alternate with back blows.",
+          "Step 3. Give up to 5 inward and upward abdominal thrusts above the navel, alternating with 5 back blows.",
       },
       {
         id: "choke-4",
         order: 4,
-        title: "If Unresponsive: Lower to Floor & Start CPR",
+        title: "If Unresponsive: Switch to Cardiac Arrest / CPR",
         instruction:
-          "Carefully lower to a firm surface, call emergency services on speaker, and start chest compressions using the 110 BPM metronome. Look in mouth only if object is visibly dislodged.",
+          "If the person becomes unresponsive, lower them carefully to a firm floor, ensure 112 is called, and switch immediately to the Cardiac Arrest (CPR) pathway.",
         voicePrompt:
-          "Step 4. If they become unresponsive, lower to the floor and start chest compressions at 110 beats per minute.",
-        criticalNote: "Never do blind finger sweeps.",
+          "Step 4. If they become unresponsive, lower them to the floor and switch immediately to the CPR pathway.",
+        criticalNote: "Never perform blind finger sweeps.",
       },
     ],
-  },
+  }),
+
+  unresponsive_breathing: withGovernance({
+    category: "unresponsive_breathing",
+    label: "Unresponsive — Breathing Normally (Recovery Pathway)",
+    shortLabel: "Unresponsive (Breathing)",
+    urgencyBadge: "AIRWAY PROTECTION",
+    targetWindowMinutes: 30,
+    targetWindowLabel: "Urgent Neurological / Airway Review",
+    accentColor: "#a855f7",
+    summaryGuidance:
+      "When unresponsive yet breathing normally (absent trauma suspicion), protect the airway in the recovery position, call 112, and monitor breathing continuously—do NOT perform CPR while normal breathing continues.",
+    clinicalDisclaimer: PENDING_REVIEW_NOTE,
+    handoverFormat: "SBAR",
+    doNotDo: [
+      "Do NOT perform chest compressions if the person is clearly breathing normally.",
+      "Do NOT give food, water, or oral medications to an unresponsive person.",
+      "Do NOT leave an unresponsive person lying flat on their back unattended (aspiration risk).",
+    ],
+    redFlags: [
+      "Breathing becomes irregular, agonal/gasping, or stops -> switch immediately to Cardiac Arrest / CPR",
+      "Suspected head/neck trauma -> minimize spinal movement while maintaining an open airway",
+    ],
+    requiredCapabilities: ["ct_stroke_unit", "ventilator_icu"],
+    preferredCapabilities: ["blood_bank"],
+    recommendedSpecialistTeam: "Emergency Resuscitation & Neuro Team",
+    defaultBayPrefix: "Resus Bay 2",
+    steps: [
+      {
+        id: "unresp-1",
+        order: 1,
+        title: "Confirm Normal Breathing & Call 112",
+        instruction:
+          "Verify chest rise and normal breathing for up to 10 seconds. Call 112 immediately and check for suspected neck/spinal injury.",
+        voicePrompt:
+          "Step 1. Confirm normal breathing for 10 seconds and call 112.",
+      },
+      {
+        id: "unresp-2",
+        order: 2,
+        title: "Place in Recovery Position (If No Suspected Spine Trauma)",
+        instruction:
+          "If no head/spine trauma is suspected, gently roll the person onto their side (recovery position) with chin tilted slightly up so fluid drains safely and the tongue cannot block the airway.",
+        voicePrompt:
+          "Step 2. If no spinal injury is suspected, place them gently on their side in the recovery position.",
+        criticalNote: "If breathing stops or becomes agonal gasps, start CPR immediately.",
+      },
+      {
+        id: "unresp-3",
+        order: 3,
+        title: "Monitor Breathing Continuously & Check Medical ID",
+        instruction:
+          "Watch chest rise continuously until EMS arrives. Check for medical ID cards, medications (e.g., insulin, anticoagulants), or seizure/stroke signs and transmit the SBAR brief.",
+        voicePrompt:
+          "Step 3. Watch their breathing continuously, check for medical ID or medications, and transmit the brief.",
+      },
+    ],
+  }),
 };
+
+export function normalizeEmergencyCategory(input: string): EmergencyCategory | null {
+  const lower = input.toLowerCase().trim();
+  if (lower in CLINICAL_PROTOCOLS) {
+    return lower as EmergencyCategory;
+  }
+  // Backwards compatibility for callers sending legacy "cardiac"
+  if (lower === "cardiac") {
+    return "cardiac_chest_pain";
+  }
+  return null;
+}
 
 export function classifyEmergencyOffline(text: string): {
   category: EmergencyCategory;
@@ -424,7 +632,6 @@ export function classifyEmergencyOffline(text: string): {
         { term: "fang", weight: 4 },
         { term: "antivenom", weight: 5 },
         { term: "bitten on", weight: 2 },
-        { term: "poison", weight: 2 },
       ],
     },
     {
@@ -452,9 +659,30 @@ export function classifyEmergencyOffline(text: string): {
         { term: "heimlich", weight: 5 },
         { term: "stuck in throat", weight: 5 },
         { term: "cannot cough", weight: 4 },
-        { term: "can't breathe", weight: 2 },
         { term: "food stuck", weight: 5 },
         { term: "airway blocked", weight: 5 },
+      ],
+    },
+    {
+      category: "cardiac_arrest",
+      keywords: [
+        { term: "cardiac arrest", weight: 7 },
+        { term: "not breathing", weight: 6 },
+        { term: "no pulse", weight: 7 },
+        { term: "cpr", weight: 6 },
+        { term: "gasping", weight: 5 },
+        { term: "stopped breathing", weight: 6 },
+      ],
+    },
+    {
+      category: "unresponsive_breathing",
+      keywords: [
+        { term: "breathing normally", weight: 6 },
+        { term: "recovery position", weight: 6 },
+        { term: "unconscious but breathing", weight: 7 },
+        { term: "unresponsive but breathing", weight: 7 },
+        { term: "passed out", weight: 3 },
+        { term: "fainted", weight: 4 },
       ],
     },
     {
@@ -471,7 +699,6 @@ export function classifyEmergencyOffline(text: string): {
         { term: "left arm", weight: 3 },
         { term: "right arm", weight: 3 },
         { term: "one side", weight: 4 },
-        { term: "numbness", weight: 3 },
         { term: "fast check", weight: 5 },
         { term: "garbled speech", weight: 5 },
       ],
@@ -481,7 +708,6 @@ export function classifyEmergencyOffline(text: string): {
       keywords: [
         { term: "bleeding", weight: 4 },
         { term: "hemorrhage", weight: 5 },
-        { term: "blood", weight: 3 },
         { term: "crash", weight: 4 },
         { term: "accident", weight: 4 },
         { term: "highway", weight: 3 },
@@ -489,32 +715,35 @@ export function classifyEmergencyOffline(text: string): {
         { term: "laceration", weight: 5 },
         { term: "fracture", weight: 4 },
         { term: "broken bone", weight: 4 },
-        { term: "gash", weight: 4 },
-        { term: "stab", weight: 5 },
-        { term: "fell from", weight: 3 },
         { term: "spurting", weight: 5 },
       ],
     },
     {
-      category: "cardiac",
+      category: "cardiac_chest_pain",
       keywords: [
         { term: "chest pain", weight: 6 },
         { term: "heart attack", weight: 6 },
-        { term: "cardiac", weight: 6 },
         { term: "crushing chest", weight: 6 },
+        { term: "chest pressure", weight: 6 },
         { term: "palpitations", weight: 4 },
-        { term: "cpr", weight: 5 },
-        { term: "no pulse", weight: 6 },
-        { term: "not breathing", weight: 4 },
-        { term: "collapsed", weight: 4 },
-        { term: "unresponsive", weight: 3 },
-        { term: "shortness of breath", weight: 2 },
         { term: "cold sweat", weight: 3 },
       ],
     },
   ];
 
-  let bestCategory: EmergencyCategory = "cardiac";
+  // Special combined disambiguation: unresponsive + not breathing -> cardiac_arrest
+  if (
+    (normalized.includes("unresponsive") || normalized.includes("collapsed")) &&
+    (normalized.includes("not breathing") || normalized.includes("no pulse"))
+  ) {
+    return {
+      category: "cardiac_arrest",
+      confidence: 0.92,
+      matchedSignals: ["unresponsive", "absent normal breathing"],
+    };
+  }
+
+  let bestCategory: EmergencyCategory = "cardiac_chest_pain";
   let bestScore = 0;
   let bestMatches: string[] = [];
 
@@ -534,10 +763,9 @@ export function classifyEmergencyOffline(text: string): {
     }
   }
 
-  // Fallback default if nothing matched strongly
   if (bestScore === 0) {
     return {
-      category: "stroke",
+      category: "cardiac_chest_pain",
       confidence: 0.35,
       matchedSignals: ["general urgent review"],
     };

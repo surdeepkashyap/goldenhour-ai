@@ -1,3 +1,9 @@
+import { NextResponse } from "next/server";
+import {
+  authenticateRequest,
+  canAccessHandover,
+  filterHandoversForSession,
+} from "@/lib/auth";
 import {
   listHandoversAsync,
   subscribeToHandoverEvents,
@@ -5,6 +11,14 @@ import {
 } from "@/lib/handover-store";
 
 export async function GET(request: Request) {
+  const session = await authenticateRequest(request);
+  if (!session) {
+    return NextResponse.json(
+      { error: "Unauthorized SSE subscription. Authenticate first." },
+      { status: 401 }
+    );
+  }
+
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
@@ -19,16 +33,32 @@ export async function GET(request: Request) {
         }
       };
 
-      // Send immediate snapshot on connect
       void listHandoversAsync().then((handovers) => {
+        const scoped = filterHandoversForSession(session, handovers);
         send("snapshot", {
-          handovers,
+          handovers: scoped,
           timestamp: new Date().toISOString(),
         });
       });
 
       const unsubscribe = subscribeToHandoverEvents((evt: HandoverEvent) => {
-        send(evt.type, evt);
+        const check = canAccessHandover(session, evt.handover, "read");
+        if (check.allowed) {
+          send(evt.type, evt);
+          return;
+        }
+        // If this ER session had access revoked by reroute/cancellation, send minimal revocation notice (no patient details)
+        if (
+          session.role === "er_staff" &&
+          session.hospitalId &&
+          evt.handover.revokedHospitalIds.includes(session.hospitalId)
+        ) {
+          send("access_revoked", {
+            handoverId: evt.handover.id,
+            reason: "Handover cancelled or rerouted to another facility.",
+            timestamp: evt.timestamp,
+          });
+        }
       });
 
       const heartbeat = setInterval(() => {

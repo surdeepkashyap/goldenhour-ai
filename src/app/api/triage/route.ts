@@ -1,24 +1,22 @@
 import { NextResponse } from "next/server";
 import { extractTriageFacts } from "@/lib/ai-parser";
-import { listHandoversAsync } from "@/lib/handover-store";
 import {
   evaluateMedicationHazards,
   matchMedicationsFromText,
 } from "@/lib/medications";
-import { CLINICAL_PROTOCOLS } from "@/lib/protocols";
-import type { EmergencyCategory } from "@/lib/types";
+import { CLINICAL_PROTOCOLS, normalizeEmergencyCategory } from "@/lib/protocols";
 
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
       text?: string;
-      category?: EmergencyCategory;
+      category?: string;
     };
 
     const text = typeof body.text === "string" ? body.text : "";
     const preferredCategory =
-      body.category && body.category in CLINICAL_PROTOCOLS
-        ? body.category
+      typeof body.category === "string"
+        ? normalizeEmergencyCategory(body.category) ?? undefined
         : undefined;
 
     if (!text.trim() && !preferredCategory) {
@@ -40,7 +38,7 @@ export async function POST(request: Request) {
         ...extraction.medicationsMentioned,
         ...extraction.allergiesMentioned,
       ].join(" "),
-      "voice_text"
+      "voice_parsed_unconfirmed"
     );
     const hazards = evaluateMedicationHazards(extraction.category, detectedMeds);
 
@@ -50,7 +48,6 @@ export async function POST(request: Request) {
       detectedMedications: detectedMeds,
       hazards,
       aiMode: extraction.aiMode,
-      activeHandovers: (await listHandoversAsync()).length,
     });
   } catch {
     return NextResponse.json(

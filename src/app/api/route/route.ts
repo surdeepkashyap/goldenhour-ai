@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
-import { CLINICAL_PROTOCOLS } from "@/lib/protocols";
+import { normalizeEmergencyCategory } from "@/lib/protocols";
 import { routeHospitalsForEmergency } from "@/lib/routing";
 import { DEMO_SCENARIOS } from "@/lib/scenarios";
 import type { EmergencyCategory } from "@/lib/types";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
-  const catParam = searchParams.get("category") as EmergencyCategory | null;
+  const catParam = searchParams.get("category");
   const category: EmergencyCategory =
-    catParam && catParam in CLINICAL_PROTOCOLS ? catParam : "stroke";
+    (catParam && normalizeEmergencyCategory(catParam)) || "stroke";
 
   const lat = Number(searchParams.get("lat"));
   const lng = Number(searchParams.get("lng"));
@@ -25,11 +25,13 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
-      category?: EmergencyCategory;
+      category?: string;
       lat?: number;
       lng?: number;
       locationLabel?: string;
+      locationSource?: "preset_demo" | "browser_gps" | "manual";
       scenarioId?: string;
+      referenceTimeMs?: number;
     };
 
     const scenario = body.scenarioId
@@ -37,9 +39,10 @@ export async function POST(request: Request) {
       : undefined;
 
     const category: EmergencyCategory =
-      body.category && body.category in CLINICAL_PROTOCOLS
-        ? body.category
-        : scenario?.category ?? "stroke";
+      (typeof body.category === "string" &&
+        normalizeEmergencyCategory(body.category)) ||
+      scenario?.category ||
+      "stroke";
 
     const lat = typeof body.lat === "number" ? body.lat : scenario?.location.lat;
     const lng = typeof body.lng === "number" ? body.lng : scenario?.location.lng;
@@ -50,12 +53,15 @@ export async function POST(request: Request) {
       lat,
       lng,
       locationLabel,
+      locationSource: body.locationSource ?? (scenario ? "preset_demo" : undefined),
+      referenceTimeMs:
+        typeof body.referenceTimeMs === "number" ? body.referenceTimeMs : undefined,
     });
 
     return NextResponse.json(routing);
   } catch {
     return NextResponse.json(
-      { error: "Failed to calculate hospital routing." },
+      { error: "Failed to calculate demonstration routing." },
       { status: 500 }
     );
   }

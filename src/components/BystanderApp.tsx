@@ -8,18 +8,27 @@ import {
   ArrowRight,
   Bandage,
   Brain,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Compass,
+  Copy,
+  ExternalLink,
   FileText,
   Flame,
   HeartPulse,
+  LocateFixed,
   MapPin,
   Mic,
   MicOff,
+  PauseCircle,
   PhoneCall,
   Pill,
+  Plus,
+  RefreshCw,
+  RotateCcw,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -27,13 +36,24 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  WifiOff,
   Wind,
+  XCircle,
 } from "lucide-react";
 import { CprMetronome } from "./CprMetronome";
 import { RoutingMap } from "./RoutingMap";
-import { evaluateMedicationHazards, SAMPLE_MEDICATION_CARDS } from "@/lib/medications";
+import { buildConditionHandover } from "@/lib/handover-logic";
+import { HOSPITAL_REGISTRY } from "@/lib/hospitals";
+import {
+  LAST_DOSE_LABELS,
+  SAMPLE_MEDICATION_CARDS,
+  createCustomMedicationItem,
+  evaluateMedicationHazards,
+  reconcileMedications,
+} from "@/lib/medications";
 import { CAPABILITY_LABELS, CLINICAL_PROTOCOLS } from "@/lib/protocols";
 import { routeHospitalsForEmergency } from "@/lib/routing";
+import { DEMO_SCENARIOS } from "@/lib/scenarios";
 import type {
   AIMode,
   CompletedActionLog,
@@ -42,8 +62,11 @@ import type {
   EvaluatedHospital,
   FastCheckState,
   HandoverRecord,
+  LastDoseWindow,
   MedicationItem,
   RoutingResult,
+  TimelineRecord,
+  TimelineSource,
   TriageExtraction,
 } from "@/lib/types";
 
@@ -52,7 +75,7 @@ interface BystanderAppProps {
   initialTimestampMs: number;
   embedded?: boolean;
   initialScenario?: DemoScenario | null;
-  onHandoverCreated?: (handover: HandoverRecord) => void;
+  onHandoverCreated?: (handover: HandoverRecord, bystanderToken: string) => void;
 }
 
 const CATEGORY_CARDS: Array<{
@@ -65,21 +88,28 @@ const CATEGORY_CARDS: Array<{
   {
     category: "stroke",
     title: "Suspected Stroke",
-    sub: "FAST Check • Face / Arm / Speech",
+    sub: "FAST Check • LKW vs Discovery",
     icon: Brain,
     ring: "border-amber-500/40 hover:border-amber-400",
   },
   {
-    category: "cardiac",
-    title: "Cardiac / Chest Pain",
-    sub: "Cath Lab • 110 BPM CPR Coach",
+    category: "cardiac_arrest",
+    title: "Cardiac Arrest (CPR)",
+    sub: "Unresponsive & Not Breathing",
     icon: HeartPulse,
-    ring: "border-rose-500/40 hover:border-rose-400",
+    ring: "border-rose-500/50 hover:border-rose-400",
+  },
+  {
+    category: "cardiac_chest_pain",
+    title: "Chest Pain (Awake)",
+    sub: "Still Rest • Cath Lab Routing",
+    icon: HeartPulse,
+    ring: "border-pink-500/40 hover:border-pink-400",
   },
   {
     category: "trauma",
-    title: "Severe Bleeding",
-    sub: "Level-1 Trauma • Blood Bank",
+    title: "Severe Bleeding / Trauma",
+    sub: "Direct Pressure • Surgical OR",
     icon: Bandage,
     ring: "border-orange-500/40 hover:border-orange-400",
   },
@@ -88,23 +118,67 @@ const CATEGORY_CARDS: Array<{
     title: "Severe Allergy",
     sub: "Anaphylaxis • Airway / EpiPen",
     icon: Flame,
-    ring: "border-pink-500/40 hover:border-pink-400",
+    ring: "border-fuchsia-500/40 hover:border-fuchsia-400",
   },
   {
     category: "snakebite",
     title: "Snakebite / Venom",
-    sub: "Antivenom Stock Routing",
+    sub: "WHO Splint • Antivenom Check",
     icon: ShieldAlert,
     ring: "border-emerald-500/40 hover:border-emerald-400",
   },
   {
     category: "choking",
-    title: "Choking / Breathing",
-    sub: "Airway Obstruction • CPR",
+    title: "Choking (Conscious)",
+    sub: "5 Back Blows • 5 Thrusts",
     icon: Wind,
     ring: "border-sky-500/40 hover:border-sky-400",
   },
+  {
+    category: "unresponsive_breathing",
+    title: "Unresponsive (Breathing)",
+    sub: "Recovery Position • No CPR",
+    icon: PauseCircle,
+    ring: "border-purple-500/40 hover:border-purple-400",
+  },
 ];
+
+const SPEECH_LANGUAGES = [
+  { code: "en-IN", label: "English (India)" },
+  { code: "hi-IN", label: "Hindi (हिन्दी)" },
+  { code: "ta-IN", label: "Tamil (தமிழ்)" },
+  { code: "te-IN", label: "Telugu (తెలుగు)" },
+  { code: "bn-IN", label: "Bengali (বাংলা)" },
+  { code: "mr-IN", label: "Marathi (मराठी)" },
+  { code: "en-US", label: "English (US)" },
+] as const;
+
+const SIMULATED_LOCATION_PRESETS = [
+  {
+    id: "oakridge",
+    label: "Oakridge Corridor (Simulated Demo Preset)",
+    lat: 37.7755,
+    lng: -122.4235,
+  },
+  {
+    id: "civic",
+    label: "Civic Expressway Mile 14 (Simulated)",
+    lat: 37.774,
+    lng: -122.419,
+  },
+  {
+    id: "pinehurst",
+    label: "Pinehurst Ridge Trailhead (Simulated)",
+    lat: 37.824,
+    lng: -122.478,
+  },
+  {
+    id: "harbor",
+    label: "Harbor Downtown Sector (Simulated)",
+    lat: 37.785,
+    lng: -122.401,
+  },
+] as const;
 
 function formatDurationClock(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -124,32 +198,56 @@ export function BystanderApp({
     () => initialScenario?.category ?? "stroke"
   );
   const [incidentText, setIncidentText] = useState(
-    () =>
-      initialScenario?.incidentText ??
-      "My father suddenly cannot lift his left arm and his speech is slurred, started 20 minutes ago."
+    () => initialScenario?.incidentText ?? ""
   );
-  const [onsetTimestamp, setOnsetTimestamp] = useState<string>(() =>
+  const [discoveryTimestamp, setDiscoveryTimestamp] = useState<string>(() =>
     new Date(
-      initialTimestampMs - (initialScenario?.onsetMinutesAgo ?? 20) * 60 * 1000
+      initialTimestampMs - (initialScenario?.discoveryMinutesAgo ?? 0) * 60 * 1000
     ).toISOString()
   );
-  const [nowMs, setNowMs] = useState<number>(initialTimestampMs);
-  const [patientSummary, setPatientSummary] = useState("Older Adult (~72M)");
-  const [symptoms, setSymptoms] = useState<string[]>([
-    "Left arm weakness",
-    "Slurred speech",
-  ]);
-  const [consciousness, setConsciousness] = useState<string>("confused");
-  const [breathing, setBreathing] = useState<string>("normal");
-
-  const [location] = useState(
+  const [lastKnownWellStatus, setLastKnownWellStatus] = useState<
+    TimelineRecord["lastKnownWellStatus"]
+  >(() => initialScenario?.lastKnownWellStatus ?? "to_be_confirmed");
+  const [lastKnownWellTimestamp, setLastKnownWellTimestamp] = useState<string | null>(
     () =>
-      initialScenario?.location ?? {
-        lat: 37.7755,
-        lng: -122.4235,
-        label: "Oakridge Residential District",
-      }
+      initialScenario?.lastKnownWellMinutesAgo !== null &&
+      initialScenario?.lastKnownWellMinutesAgo !== undefined
+        ? new Date(
+            initialTimestampMs -
+              initialScenario.lastKnownWellMinutesAgo * 60 * 1000
+          ).toISOString()
+        : null
   );
+  const [timelineSource, setTimelineSource] = useState<TimelineSource>(
+    () => initialScenario?.timelineSource ?? "family_reported"
+  );
+  const [nowMs, setNowMs] = useState<number>(initialTimestampMs);
+  const [patientSummary, setPatientSummary] = useState(() =>
+    initialScenario ? "Reported Adult" : "Adult (details unconfirmed)"
+  );
+  const [symptoms, setSymptoms] = useState<string[]>(() =>
+    initialScenario ? [] : []
+  );
+  const [consciousness, setConsciousness] = useState<string>("unknown");
+  const [breathing, setBreathing] = useState<string>("unknown");
+  const [pendingConfirmation, setPendingConfirmation] = useState<{
+    summary: string;
+    category: EmergencyCategory;
+  } | null>(null);
+
+  const [location, setLocation] = useState<{
+    lat: number;
+    lng: number;
+    label: string;
+    source: "preset_demo" | "browser_gps" | "manual";
+  }>(() => ({
+    lat: initialScenario?.location.lat ?? 37.7755,
+    lng: initialScenario?.location.lng ?? -122.4235,
+    label:
+      initialScenario?.location.label ?? "Oakridge Corridor (Simulated Demo Preset)",
+    source: "preset_demo",
+  }));
+  const [gpsNotice, setGpsNotice] = useState<string | null>(null);
 
   const [activeStepIndex, setActiveStepIndex] = useState(0);
   const [completedActions, setCompletedActions] = useState<CompletedActionLog[]>(
@@ -170,8 +268,8 @@ export function BystanderApp({
     () =>
       initialScenario?.fastCheck ?? {
         faceDrooping: null,
-        armWeakness: true,
-        speechDifficulty: true,
+        armWeakness: null,
+        speechDifficulty: null,
       }
   );
 
@@ -182,21 +280,28 @@ export function BystanderApp({
     );
     return card ? card.detectedItems : [];
   });
+  const [customMedInput, setCustomMedInput] = useState("");
+  const [customDoseWindow, setCustomDoseWindow] =
+    useState<LastDoseWindow>("unknown");
+  const [medConflictNote, setMedConflictNote] = useState<string | null>(null);
   const [scanStatusText, setScanStatusText] = useState<string | null>(() => {
     if (!initialScenario) return null;
     const card = SAMPLE_MEDICATION_CARDS.find(
       (c) => c.id === initialScenario.sampleMedCardId
     );
-    return card ? `Scanned: ${card.label}` : null;
+    return card ? `Loaded sample card: ${card.label}` : null;
   });
+
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isScanningMed, setIsScanningMed] = useState(false);
   const [isTransmitting, setIsTransmitting] = useState(false);
   const [aiMode, setAiMode] = useState<AIMode>(initialAiMode);
 
   const [isListening, setIsListening] = useState(false);
-  const [speechUnsupported, setSpeechUnsupported] = useState(false);
+  const [speechLang, setSpeechLang] = useState<string>("en-IN");
+  const [speechError, setSpeechError] = useState<string | null>(null);
   const [readAloudEnabled, setReadAloudEnabled] = useState(false);
+  const [copiedBrief, setCopiedBrief] = useState(false);
 
   const [routing, setRouting] = useState<RoutingResult>(() =>
     routeHospitalsForEmergency({
@@ -204,7 +309,10 @@ export function BystanderApp({
       lat: initialScenario?.location.lat ?? 37.7755,
       lng: initialScenario?.location.lng ?? -122.4235,
       locationLabel:
-        initialScenario?.location.label ?? "Oakridge Residential District",
+        initialScenario?.location.label ??
+        "Oakridge Corridor (Simulated Demo Preset)",
+      locationSource: "preset_demo",
+      referenceTimeMs: initialTimestampMs,
     })
   );
   const [lockedHospitalId, setLockedHospitalId] = useState<string | null>(
@@ -212,6 +320,16 @@ export function BystanderApp({
   );
 
   const [activeHandover, setActiveHandover] = useState<HandoverRecord | null>(null);
+  const [bystanderToken, setBystanderToken] = useState<string | null>(null);
+  const [syncState, setSyncState] = useState<
+    "not_transmitted" | "synced" | "offline_pending" | "conflict"
+  >("not_transmitted");
+  const [conflictRecord, setConflictRecord] = useState<HandoverRecord | null>(null);
+  const [pendingOfflinePatch, setPendingOfflinePatch] = useState<{
+    completedActions?: CompletedActionLog[];
+    medications?: MedicationItem[];
+    expectedVersion: number;
+  } | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
@@ -230,15 +348,22 @@ export function BystanderApp({
     return () => clearInterval(id);
   }, []);
 
-  // Recalculate routing whenever category or location changes
   const refreshRouting = useCallback(
-    async (cat: EmergencyCategory, loc: { lat: number; lng: number; label: string }) => {
-      // Immediate optimistic local calculation so UI never stalls
+    async (
+      cat: EmergencyCategory,
+      loc: {
+        lat: number;
+        lng: number;
+        label: string;
+        source: "preset_demo" | "browser_gps" | "manual";
+      }
+    ) => {
       const localResult = routeHospitalsForEmergency({
         category: cat,
         lat: loc.lat,
         lng: loc.lng,
         locationLabel: loc.label,
+        locationSource: loc.source,
       });
       setRouting(localResult);
       setLockedHospitalId(localResult.recommended?.hospital.id ?? null);
@@ -252,6 +377,7 @@ export function BystanderApp({
             lat: loc.lat,
             lng: loc.lng,
             locationLabel: loc.label,
+            locationSource: loc.source,
           }),
         });
         if (res.ok) {
@@ -260,60 +386,72 @@ export function BystanderApp({
           setLockedHospitalId(data.recommended?.hospital.id ?? null);
         }
       } catch {
-        // Local routing already computed deterministically
+        // Local simulation routing remains available when offline
       }
     },
     []
   );
 
-  // Listen to SSE updates + lightweight cross-isolate KV sync fallback
+  // Authenticated SSE subscription + polling fallback for case status updates
   useEffect(() => {
-    if (!activeHandover?.id) return;
+    if (!activeHandover?.id || !bystanderToken) return;
     const handoverId = activeHandover.id;
 
-    const es = new EventSource("/api/events");
-    const handleUpdate = (event: MessageEvent) => {
+    const es = new EventSource(
+      `/api/events?token=${encodeURIComponent(bystanderToken)}`
+    );
+
+    const handleServerEvent = (event: MessageEvent) => {
       try {
         const payload = JSON.parse(event.data) as { handover?: HandoverRecord };
         if (payload.handover && payload.handover.id === handoverId) {
-          setActiveHandover(payload.handover);
+          setActiveHandover((prev) =>
+            !prev || payload.handover!.version >= prev.version
+              ? payload.handover!
+              : prev
+          );
         }
       } catch {
         // ignore malformed chunk
       }
     };
 
-    es.addEventListener("handover_updated", handleUpdate);
+    es.addEventListener("handover_updated", handleServerEvent);
+    es.addEventListener("handover_rerouted", handleServerEvent);
+    es.addEventListener("handover_cancelled", handleServerEvent);
 
     const pollTimer = setInterval(() => {
       void (async () => {
         try {
           const res = await fetch(`/api/handover/${handoverId}`, {
             cache: "no-store",
+            headers: { "x-gh-token": bystanderToken },
           });
           if (!res.ok) return;
           const data = (await res.json()) as { handover?: HandoverRecord };
           if (data.handover) {
             setActiveHandover((prev) =>
-              !prev || prev.updatedAt !== data.handover!.updatedAt
+              !prev || data.handover!.version > prev.version
                 ? data.handover!
                 : prev
             );
           }
         } catch {
-          // ignore transient poll error
+          // keep local state if offline
         }
       })();
-    }, 2000);
+    }, 3000);
 
     return () => {
       clearInterval(pollTimer);
-      es.removeEventListener("handover_updated", handleUpdate);
+      es.removeEventListener("handover_updated", handleServerEvent);
+      es.removeEventListener("handover_rerouted", handleServerEvent);
+      es.removeEventListener("handover_cancelled", handleServerEvent);
       es.close();
     };
-  }, [activeHandover?.id]);
+  }, [activeHandover?.id, bystanderToken]);
 
-  // Run async triage extraction when mounted with a pre-loaded scenario
+  // Run async triage extraction when mounted with a pre-loaded demo scenario
   useEffect(() => {
     if (!initialScenario) return;
     let cancelled = false;
@@ -335,14 +473,14 @@ export function BystanderApp({
           };
           setAiMode(data.aiMode);
           setPatientSummary(
-            `${data.extraction.patientAgeApprox} (${data.extraction.patientSex})`
+            `${data.extraction.patientAgeApprox} • ${data.extraction.patientSex}`
           );
           setSymptoms(data.extraction.symptoms);
           setConsciousness(data.extraction.consciousness);
           setBreathing(data.extraction.breathing);
         }
       } catch {
-        // Fallback silently
+        // Ignore when offline
       }
     })();
 
@@ -351,15 +489,17 @@ export function BystanderApp({
     };
   }, [initialScenario]);
 
-  // SpeechSynthesis Voice Coach
-  const speakInstruction = useCallback((text: string) => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 0.96;
-    utterance.pitch = 1.0;
-    window.speechSynthesis.speak(utterance);
-  }, []);
+  const speakInstruction = useCallback(
+    (text: string) => {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = speechLang;
+      utterance.rate = 0.95;
+      window.speechSynthesis.speak(utterance);
+    },
+    [speechLang]
+  );
 
   useEffect(() => {
     if (readAloudEnabled && currentStep) {
@@ -376,28 +516,123 @@ export function BystanderApp({
     };
   }, []);
 
-  // Onset & Golden Hour calculations
-  const elapsedSeconds = Math.max(
-    0,
-    Math.floor((nowMs - new Date(onsetTimestamp).getTime()) / 1000)
-  );
-  const elapsedMinutes = Math.floor(elapsedSeconds / 60);
-  const windowTotalSeconds = protocol.goldenWindowMinutes * 60;
-  const remainingSeconds = Math.max(0, windowTotalSeconds - elapsedSeconds);
-  const remainingMinutes = Math.ceil(remainingSeconds / 60);
-  const progressPct = Math.min(
-    100,
-    Math.round((elapsedSeconds / Math.max(1, windowTotalSeconds)) * 100)
+  // Push update with strict optimistic concurrency (expectedVersion)
+  const syncHandoverUpdate = useCallback(
+    async (patch: {
+      completedActions?: CompletedActionLog[];
+      medications?: MedicationItem[];
+      expectedVersion: number;
+    }) => {
+      if (!activeHandover || !bystanderToken) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setSyncState("offline_pending");
+        setPendingOfflinePatch(patch);
+        return;
+      }
+
+      try {
+        const res = await fetch(`/api/handover/${activeHandover.id}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "x-gh-token": bystanderToken,
+          },
+          body: JSON.stringify({
+            ...patch,
+            idempotencyKey: `bystander-${activeHandover.id}-v${patch.expectedVersion}-${Date.now()}`,
+          }),
+        });
+
+        if (res.status === 409) {
+          const data = (await res.json()) as {
+            handover?: HandoverRecord;
+            error?: string;
+          };
+          setSyncState("conflict");
+          setConflictRecord(data.handover ?? null);
+          setPendingOfflinePatch(patch);
+          setErrorBanner(
+            data.error ||
+              "Server has a newer version from ER staff. Reconcile below so newer edits are not overwritten."
+          );
+          return;
+        }
+
+        if (res.ok) {
+          const data = (await res.json()) as { handover: HandoverRecord };
+          setActiveHandover(data.handover);
+          setSyncState("synced");
+          setPendingOfflinePatch(null);
+          setConflictRecord(null);
+        }
+      } catch {
+        setSyncState("offline_pending");
+        setPendingOfflinePatch(patch);
+      }
+    },
+    [activeHandover, bystanderToken]
   );
 
-  const adjustOnsetMinutes = (deltaMinutes: number) => {
-    const nextMs = new Date(onsetTimestamp).getTime() + deltaMinutes * 60 * 1000;
+  // Auto-retry offline queued changes when browser comes back online
+  useEffect(() => {
+    const handleOnline = () => {
+      if (pendingOfflinePatch && activeHandover) {
+        void syncHandoverUpdate(pendingOfflinePatch);
+      }
+    };
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [pendingOfflinePatch, activeHandover, syncHandoverUpdate]);
+
+  const discoveryElapsedSeconds = Math.max(
+    0,
+    Math.floor((nowMs - new Date(discoveryTimestamp).getTime()) / 1000)
+  );
+  const discoveryElapsedMinutes = Math.floor(discoveryElapsedSeconds / 60);
+
+  const lkwElapsedMinutes =
+    lastKnownWellStatus === "confirmed" && lastKnownWellTimestamp
+      ? Math.max(
+          0,
+          Math.floor((nowMs - new Date(lastKnownWellTimestamp).getTime()) / 60000)
+        )
+      : null;
+
+  const adjustDiscoveryMinutes = (deltaMinutes: number) => {
+    const nextMs = new Date(discoveryTimestamp).getTime() + deltaMinutes * 60 * 1000;
     const clampedMs = Math.min(Date.now(), nextMs);
-    setOnsetTimestamp(new Date(clampedMs).toISOString());
+    setDiscoveryTimestamp(new Date(clampedMs).toISOString());
   };
 
-  // Voice Recognition intake
+  const handleRequestGps = () => {
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setGpsNotice("Browser geolocation unavailable on this device.");
+      return;
+    }
+    setGpsNotice("Requesting browser GPS location...");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const nextLoc = {
+          lat: Number(pos.coords.latitude.toFixed(5)),
+          lng: Number(pos.coords.longitude.toFixed(5)),
+          label: `Device GPS (${pos.coords.latitude.toFixed(3)}, ${pos.coords.longitude.toFixed(3)})`,
+          source: "browser_gps" as const,
+        };
+        setLocation(nextLoc);
+        setGpsNotice(
+          `Using browser GPS (±${Math.round(pos.coords.accuracy)}m) against simulated hospital coordinates.`
+        );
+        void refreshRouting(category, nextLoc);
+      },
+      (err) => {
+        setGpsNotice(`GPS unavailable (${err.message}). Keeping preset demo coordinates.`);
+      },
+      { enableHighAccuracy: true, timeout: 7000 }
+    );
+  };
+
   const toggleVoiceInput = () => {
+    setSpeechError(null);
     if (isListening) {
       recognitionRef.current?.stop();
       setIsListening(false);
@@ -410,7 +645,7 @@ export function BystanderApp({
         interimResults: boolean;
         lang: string;
         onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
+        onerror: ((e: { error?: string }) => void) | null;
         onend: (() => void) | null;
         start: () => void;
         stop: () => void;
@@ -420,7 +655,7 @@ export function BystanderApp({
         interimResults: boolean;
         lang: string;
         onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
+        onerror: ((e: { error?: string }) => void) | null;
         onend: (() => void) | null;
         start: () => void;
         stop: () => void;
@@ -429,14 +664,16 @@ export function BystanderApp({
 
     const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
     if (!SpeechRec) {
-      setSpeechUnsupported(true);
+      setSpeechError(
+        "Voice recognition is not supported in this browser. Use text input or tap an emergency category below."
+      );
       return;
     }
 
     const rec = new SpeechRec();
     rec.continuous = false;
     rec.interimResults = true;
-    rec.lang = "en-US";
+    rec.lang = speechLang;
     rec.onresult = (event) => {
       const parts: string[] = [];
       for (let i = 0; i < event.results.length; i += 1) {
@@ -444,8 +681,11 @@ export function BystanderApp({
       }
       setIncidentText(parts.join(" "));
     };
-    rec.onerror = () => {
+    rec.onerror = (ev) => {
       setIsListening(false);
+      setSpeechError(
+        `Voice recognition unavailable (${ev?.error || "browser/network error"}). Tap or type below instead.`
+      );
     };
     rec.onend = () => {
       setIsListening(false);
@@ -455,7 +695,6 @@ export function BystanderApp({
     rec.start();
   };
 
-  // Analyze natural panic input via Dual-Engine /api/triage
   const handleAnalyzeIntake = async (explicitCategory?: EmergencyCategory) => {
     setErrorBanner(null);
     setIsAnalyzing(true);
@@ -485,9 +724,13 @@ export function BystanderApp({
       setSymptoms(data.extraction.symptoms);
       setConsciousness(data.extraction.consciousness);
       setBreathing(data.extraction.breathing);
+      setPendingConfirmation({
+        summary: data.extraction.summary,
+        category: nextCat,
+      });
 
       if (data.extraction.onsetMinutesAgo !== null) {
-        setOnsetTimestamp(
+        setDiscoveryTimestamp(
           new Date(Date.now() - data.extraction.onsetMinutesAgo * 60 * 1000).toISOString()
         );
       }
@@ -495,18 +738,14 @@ export function BystanderApp({
         setFastCheck((prev) => ({ ...prev, ...data.extraction.fastFindings }));
       }
       if (data.detectedMedications.length > 0) {
-        setMedications((prev) => {
-          const map = new Map(prev.map((m) => [m.genericName.toLowerCase(), m]));
-          data.detectedMedications.forEach((m) =>
-            map.set(m.genericName.toLowerCase(), m)
-          );
-          return Array.from(map.values());
-        });
+        const rec = reconcileMedications(medications, data.detectedMedications);
+        setMedications(rec.merged);
+        if (rec.conflictNote) setMedConflictNote(rec.conflictNote);
       }
 
       await refreshRouting(nextCat, location);
     } catch {
-      setErrorBanner("Could not reach triage service; switched to local protocol.");
+      setErrorBanner("Intake service unreachable; loaded local deterministic protocol.");
     } finally {
       setIsAnalyzing(false);
     }
@@ -516,7 +755,43 @@ export function BystanderApp({
     setCategory(cat);
     setActiveStepIndex(0);
     setCompletedActions([]);
+    setPendingConfirmation(null);
     await refreshRouting(cat, location);
+  };
+
+  const handleResetEmergency = () => {
+    setIncidentText("");
+    setSymptoms([]);
+    setMedications([]);
+    setCompletedActions([]);
+    setActiveHandover(null);
+    setBystanderToken(null);
+    setSyncState("not_transmitted");
+    setPendingConfirmation(null);
+    setMedConflictNote(null);
+    setScanStatusText(null);
+    setErrorBanner(null);
+    setDiscoveryTimestamp(new Date().toISOString());
+    setLastKnownWellStatus("to_be_confirmed");
+    setLastKnownWellTimestamp(null);
+  };
+
+  const handleLoadQuickSample = () => {
+    const strokePreset = DEMO_SCENARIOS[0];
+    setCategory(strokePreset.category);
+    setIncidentText(strokePreset.incidentText);
+    setDiscoveryTimestamp(
+      new Date(Date.now() - strokePreset.discoveryMinutesAgo * 60 * 1000).toISOString()
+    );
+    setLastKnownWellStatus(strokePreset.lastKnownWellStatus);
+    setLastKnownWellTimestamp(null);
+    setTimelineSource(strokePreset.timelineSource);
+    const card = SAMPLE_MEDICATION_CARDS.find(
+      (c) => c.id === strokePreset.sampleMedCardId
+    );
+    setMedications(card ? card.detectedItems : []);
+    setScanStatusText(card ? `Loaded sample card: ${card.label}` : null);
+    void handleAnalyzeIntake(strokePreset.category);
   };
 
   const handleMarkStepDone = async () => {
@@ -539,21 +814,11 @@ export function BystanderApp({
       setActiveStepIndex((i) => i + 1);
     }
 
-    // If handover already transmitted, push live checklist update to ER!
     if (activeHandover) {
-      try {
-        const res = await fetch(`/api/handover/${activeHandover.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ completedActions: updatedActions }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { handover: HandoverRecord };
-          setActiveHandover(data.handover);
-        }
-      } catch {
-        // ignore network hiccup
-      }
+      await syncHandoverUpdate({
+        completedActions: updatedActions,
+        expectedVersion: activeHandover.version,
+      });
     }
   };
 
@@ -573,12 +838,20 @@ export function BystanderApp({
       if (res.ok) {
         const data = (await res.json()) as {
           medications: MedicationItem[];
+          medicationConflictNote?: string;
           extractedRawText: string;
           aiMode: AIMode;
         };
         setMedications(data.medications);
-        setScanStatusText(`Extracted: ${data.extractedRawText}`);
+        setMedConflictNote(data.medicationConflictNote ?? null);
+        setScanStatusText(`Sample card loaded: ${data.extractedRawText}`);
         setAiMode(data.aiMode);
+        if (activeHandover) {
+          await syncHandoverUpdate({
+            medications: data.medications,
+            expectedVersion: activeHandover.version,
+          });
+        }
       }
     } finally {
       setIsScanningMed(false);
@@ -586,6 +859,21 @@ export function BystanderApp({
   };
 
   const handleUploadMedImage = async (file: File) => {
+    const allowedTypes = new Set([
+      "image/jpeg",
+      "image/jpg",
+      "image/png",
+      "image/webp",
+      "image/heic",
+    ]);
+    if (file.type && !allowedTypes.has(file.type.toLowerCase())) {
+      setErrorBanner("Unsupported image format. Please choose JPEG, PNG, or WebP.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorBanner("Image exceeds 5 MB upload cap. Compress image or type medication name below.");
+      return;
+    }
     setIsScanningMed(true);
     setErrorBanner(null);
     try {
@@ -611,49 +899,110 @@ export function BystanderApp({
       if (res.ok) {
         const data = (await res.json()) as {
           medications: MedicationItem[];
+          medicationConflictNote?: string;
           extractedRawText: string;
+          ocrMethod: string;
           aiMode: AIMode;
         };
         setMedications(data.medications);
-        setScanStatusText(`Label parsed (${file.name}): ${data.extractedRawText}`);
+        setMedConflictNote(data.medicationConflictNote ?? null);
+        setScanStatusText(
+          `${data.ocrMethod === "gemini_ocr" ? "Gemini OCR" : "Text-hint fallback"} (${file.name}): ${data.extractedRawText}`
+        );
         setAiMode(data.aiMode);
       }
     } catch {
-      setErrorBanner("Could not read uploaded image. Try a sample strip or quick chip.");
+      setErrorBanner("Could not read uploaded image. Use custom entry or sample cards.");
     } finally {
       setIsScanningMed(false);
     }
   };
 
+  const handleAddCustomMedication = async () => {
+    if (!customMedInput.trim()) return;
+    const created = createCustomMedicationItem({
+      label: customMedInput,
+      lastDoseWindow: customDoseWindow,
+    });
+    const rec = reconcileMedications(medications, created);
+    setMedications(rec.merged);
+    setMedConflictNote(rec.conflictNote ?? null);
+    setCustomMedInput("");
+    if (activeHandover) {
+      await syncHandoverUpdate({
+        medications: rec.merged,
+        expectedVersion: activeHandover.version,
+      });
+    }
+  };
+
   const handleToggleQuickChip = (chipText: string) => {
     const existingIdx = medications.findIndex(
-      (m) => m.name.toLowerCase().includes(chipText.toLowerCase()) || m.genericName.toLowerCase().includes(chipText.toLowerCase())
+      (m) =>
+        m.name.toLowerCase().includes(chipText.toLowerCase()) ||
+        m.genericName.toLowerCase().includes(chipText.toLowerCase())
     );
     if (existingIdx >= 0) {
-      setMedications((prev) => prev.filter((_, idx) => idx !== existingIdx));
+      const next = medications.filter((_, idx) => idx !== existingIdx);
+      setMedications(next);
       return;
     }
 
-    void (async () => {
-      const res = await fetch("/api/scan-medication", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          category,
-          textHint: chipText,
-          existingMedications: medications,
-        }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { medications: MedicationItem[] };
-        setMedications(data.medications);
-      }
-    })();
+    const items = createCustomMedicationItem({
+      label: chipText,
+      lastDoseWindow: customDoseWindow,
+    }).map((m) => ({ ...m, source: "quick_chip" as const, confirmedByUser: true }));
+    const rec = reconcileMedications(medications, items);
+    setMedications(rec.merged);
+    setMedConflictNote(rec.conflictNote ?? null);
+  };
+
+  const handleConfirmMedicationItem = (medId: string) => {
+    setMedications((prev) =>
+      prev.map((m) =>
+        m.id === medId
+          ? { ...m, confirmedByUser: true, source: "user_confirmed" }
+          : m
+      )
+    );
   };
 
   const selectedHospital: EvaluatedHospital | null =
     routing.allEvaluated.find((h) => h.hospital.id === lockedHospitalId) ??
     routing.recommended;
+
+  const previewConditionHandover = useMemo(
+    () =>
+      buildConditionHandover({
+        category,
+        timeline: {
+          lastKnownWellTimestamp,
+          lastKnownWellStatus,
+          symptomDiscoveryTimestamp: discoveryTimestamp,
+          timelineSource,
+        },
+        patientSummary,
+        symptoms,
+        vitals: { consciousness, breathing },
+        fastCheck: category === "stroke" ? fastCheck : undefined,
+        completedActions,
+        medications,
+      }),
+    [
+      category,
+      lastKnownWellTimestamp,
+      lastKnownWellStatus,
+      discoveryTimestamp,
+      timelineSource,
+      patientSummary,
+      symptoms,
+      consciousness,
+      breathing,
+      fastCheck,
+      completedActions,
+      medications,
+    ]
+  );
 
   const handleTransmitHandover = async () => {
     if (!selectedHospital) return;
@@ -662,7 +1011,7 @@ export function BystanderApp({
 
     const bypassedSummary =
       routing.bypassedCloser.length > 0
-        ? `${routing.bypassedCloser[0].hospital.shortName} (${routing.bypassedCloser[0].etaMinutes} min) bypassed: ${routing.bypassedCloser[0].bypassReasons[0]}`
+        ? `${routing.bypassedCloser[0].hospital.shortName} (${routing.bypassedCloser[0].etaMinutes}m simulated) excluded: ${routing.bypassedCloser[0].bypassReasons[0]}`
         : null;
 
     try {
@@ -670,13 +1019,16 @@ export function BystanderApp({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          idempotencyKey: `create-${category}-${Date.now()}`,
           category,
-          onsetTimestamp,
+          lastKnownWellTimestamp,
+          lastKnownWellStatus,
+          symptomDiscoveryTimestamp: discoveryTimestamp,
+          timelineSource,
           patientSummary,
           incidentTranscript: incidentText,
           symptoms,
-          consciousness,
-          breathing,
+          vitals: { consciousness, breathing },
           fastCheck: category === "stroke" ? fastCheck : undefined,
           completedActions,
           medications,
@@ -688,29 +1040,161 @@ export function BystanderApp({
       });
 
       if (!res.ok) throw new Error("Transmission failed");
-      const data = (await res.json()) as { handover: HandoverRecord };
+      const data = (await res.json()) as {
+        handover: HandoverRecord;
+        bystanderToken: string;
+      };
       setActiveHandover(data.handover);
-      onHandoverCreated?.(data.handover);
+      setBystanderToken(data.bystanderToken);
+      setSyncState("synced");
+      onHandoverCreated?.(data.handover, data.bystanderToken);
     } catch {
-      setErrorBanner("Failed to transmit handover. Please verify server connection.");
+      setSyncState("offline_pending");
+      setErrorBanner(
+        "Unable to transmit handover online. Local instructions remain available; verify connection or call 112."
+      );
     } finally {
       setIsTransmitting(false);
     }
   };
 
+  const handleRerouteToAlternate = async (target: EvaluatedHospital) => {
+    setLockedHospitalId(target.hospital.id);
+    if (!activeHandover || !bystanderToken) return;
+    try {
+      const res = await fetch(`/api/handover/${activeHandover.id}/reroute`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-gh-token": bystanderToken,
+        },
+        body: JSON.stringify({
+          expectedVersion: activeHandover.version,
+          newHospitalId: target.hospital.id,
+          newHospitalName: target.hospital.shortName,
+          newHospitalEtaMinutes: target.etaMinutes,
+          reason: "Bystander selected alternate destination",
+        }),
+      });
+      if (res.status === 409) {
+        const d = (await res.json()) as { handover?: HandoverRecord; error?: string };
+        setSyncState("conflict");
+        setConflictRecord(d.handover ?? null);
+        setErrorBanner(d.error || "Version conflict during reroute.");
+        return;
+      }
+      if (res.ok) {
+        const d = (await res.json()) as { handover: HandoverRecord };
+        setActiveHandover(d.handover);
+        setSyncState("synced");
+      }
+    } catch {
+      setErrorBanner("Failed to reroute active handover.");
+    }
+  };
+
+  const handleCancelHandover = async () => {
+    if (!activeHandover || !bystanderToken) return;
+    try {
+      const res = await fetch(`/api/handover/${activeHandover.id}/cancel`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-gh-token": bystanderToken,
+        },
+        body: JSON.stringify({
+          expectedVersion: activeHandover.version,
+          reason: "Cancelled by bystander",
+        }),
+      });
+      if (res.ok) {
+        const d = (await res.json()) as { handover: HandoverRecord };
+        setActiveHandover(d.handover);
+        setSyncState("synced");
+      }
+    } catch {
+      setErrorBanner("Failed to cancel handover.");
+    }
+  };
+
+  const handleReconcileConflict = async () => {
+    if (!conflictRecord) return;
+    const mergedMeds = pendingOfflinePatch?.medications
+      ? reconcileMedications(
+          conflictRecord.medications,
+          pendingOfflinePatch.medications
+        ).merged
+      : conflictRecord.medications;
+
+    const mergedActions = pendingOfflinePatch?.completedActions
+      ? [
+          ...conflictRecord.completedActions,
+          ...pendingOfflinePatch.completedActions.filter(
+            (a) => !conflictRecord.completedActions.some((c) => c.stepId === a.stepId)
+          ),
+        ]
+      : conflictRecord.completedActions;
+
+    setActiveHandover(conflictRecord);
+    setConflictRecord(null);
+    await syncHandoverUpdate({
+      medications: mergedMeds,
+      completedActions: mergedActions,
+      expectedVersion: conflictRecord.version,
+    });
+  };
+
+  const handleSelectSimulatedLocation = (presetId: string) => {
+    const preset = SIMULATED_LOCATION_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    const nextLoc = {
+      lat: preset.lat,
+      lng: preset.lng,
+      label: preset.label,
+      source: "preset_demo" as const,
+    };
+    setLocation(nextLoc);
+    setGpsNotice(`Switched simulated scenario area to ${preset.label}.`);
+    void refreshRouting(category, nextLoc);
+  };
+
+  const handleCopyBriefText = async () => {
+    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    const lines = [
+      `GOLDENHOUR PRE-ARRIVAL BRIEF (${previewConditionHandover.templateLabel})`,
+      `Category: ${protocol.label}`,
+      `Hospital (Simulated Route): ${selectedHospital?.hospital.shortName ?? "Unselected"} (~${selectedHospital?.etaMinutes ?? "--"}m)`,
+      ...previewConditionHandover.sections.map((s) => `- ${s.heading}: ${s.value}`),
+      hazards.length > 0
+        ? `CLINICIAN REVIEW ALERTS:\n${hazards.map((h) => `* ${h.title}: ${h.erActionRequired}`).join("\n")}`
+        : "Medication Exposure Alerts: None flagged",
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopiedBrief(true);
+      setTimeout(() => setCopiedBrief(false), 2500);
+    } catch {
+      // ignore clipboard denial
+    }
+  };
+
+  const externalMapsUrl = selectedHospital
+    ? `https://www.google.com/maps/dir/?api=1&destination=${selectedHospital.hospital.lat},${selectedHospital.hospital.lng}`
+    : null;
+
   return (
     <div className={embedded ? "space-y-4" : "mx-auto max-w-5xl px-4 py-5 space-y-5"}>
       {embedded && (
-        <div className="flex items-center justify-between rounded-xl bg-rose-950/70 border border-rose-700/60 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-rose-950/70 border border-rose-700/60 px-3 py-2 text-xs">
           <span className="font-semibold text-rose-100">
-            Bystander View ({aiMode === "gemini" ? "Live Gemini AI" : "Offline Safety Engine"})
+            Bystander Demo ({aiMode === "gemini" ? "Gemini Parser" : "Local Rule Engine"})
           </span>
           <a
             href="tel:112"
             className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-1 font-bold text-white"
           >
             <PhoneCall className="h-3 w-3" />
-            Call 112 / 911
+            Call 112 (India)
           </a>
         </div>
       )}
@@ -721,32 +1205,33 @@ export function BystanderApp({
         </div>
       )}
 
-      {/* 1. Golden-Hour Stopwatch & Onset Window Tracker */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 shadow-xl">
+      {/* 1. Timeline Capture (Symptom Discovery vs Last Known Well) */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 shadow-xl space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/40 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-amber-300">
                 <Clock className="h-3 w-3" />
                 {protocol.urgencyBadge}
               </span>
-              <span className="text-xs text-slate-400">
-                Last Known Well / Onset Clock
+              <span className="text-xs text-slate-300 font-semibold">
+                Symptom Discovery Stopwatch
               </span>
             </div>
             <div className="mt-1.5 flex flex-wrap items-baseline gap-3">
               <span className="font-mono text-3xl font-extrabold tracking-tight text-white">
-                {formatDurationClock(elapsedSeconds)}
+                {formatDurationClock(discoveryElapsedSeconds)}
               </span>
-              <span className="text-sm font-medium text-slate-300">
-                elapsed ({elapsedMinutes} min ago)
+              <span className="text-xs font-medium text-slate-300">
+                since noticed ({discoveryElapsedMinutes} min ago)
               </span>
-              <span
-                className={`text-sm font-bold ${
-                  remainingMinutes <= 30 ? "text-rose-400" : "text-emerald-400"
-                }`}
-              >
-                • {remainingMinutes} min left in {protocol.goldenWindowLabel}
+              <span className="text-xs font-semibold text-amber-300">
+                • LKW:{" "}
+                {lastKnownWellStatus === "confirmed" && lkwElapsedMinutes !== null
+                  ? `Confirmed ${lkwElapsedMinutes} min ago`
+                  : lastKnownWellStatus === "to_be_confirmed"
+                    ? "To be confirmed by clinicians"
+                    : "Unknown"}
               </span>
             </div>
           </div>
@@ -754,86 +1239,184 @@ export function BystanderApp({
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => adjustOnsetMinutes(-10)}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 active:scale-95"
+              onClick={() => adjustDiscoveryMinutes(-10)}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
             >
-              -10m earlier
+              -10m noticed
             </button>
             <button
               type="button"
-              onClick={() => adjustOnsetMinutes(-5)}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 active:scale-95"
+              onClick={() => adjustDiscoveryMinutes(-5)}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
             >
               -5m
             </button>
             <button
               type="button"
-              onClick={() => adjustOnsetMinutes(5)}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 active:scale-95"
+              onClick={() => adjustDiscoveryMinutes(5)}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
             >
               +5m
             </button>
             <button
               type="button"
-              onClick={() => setOnsetTimestamp(new Date().toISOString())}
-              className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 active:scale-95"
+              onClick={() => setDiscoveryTimestamp(new Date().toISOString())}
+              className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25"
             >
-              Just Now
+              Noticed Now
             </button>
           </div>
         </div>
 
-        <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-800">
-          <div
-            className={`h-full transition-all duration-500 ${
-              progressPct > 75
-                ? "bg-rose-500"
-                : progressPct > 45
-                  ? "bg-amber-400"
-                  : "bg-emerald-400"
-            }`}
-            style={{ width: `${Math.max(4, progressPct)}%` }}
-          />
+        {/* Distinct Last Known Well (LKW) & Source Controls */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-xl border border-slate-800 bg-slate-950/75 p-3 text-xs">
+          <div className="space-y-1.5">
+            <div className="font-semibold text-slate-300">
+              Last Known Well (Distinct from Discovery Time)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setLastKnownWellStatus("confirmed");
+                  setLastKnownWellTimestamp(discoveryTimestamp);
+                }}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold border ${
+                  lastKnownWellStatus === "confirmed"
+                    ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
+                    : "border-slate-700 bg-slate-900 text-slate-300"
+                }`}
+              >
+                Confirmed = Discovery
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLastKnownWellStatus("confirmed");
+                  setLastKnownWellTimestamp(
+                    new Date(new Date(discoveryTimestamp).getTime() - 60 * 60000).toISOString()
+                  );
+                }}
+                className="rounded-md px-2 py-1 text-[11px] font-semibold border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500"
+              >
+                LKW 1h Earlier
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLastKnownWellStatus("to_be_confirmed");
+                  setLastKnownWellTimestamp(null);
+                }}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold border ${
+                  lastKnownWellStatus === "to_be_confirmed"
+                    ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                    : "border-slate-700 bg-slate-900 text-slate-300"
+                }`}
+              >
+                To Be Confirmed
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLastKnownWellStatus("unknown");
+                  setLastKnownWellTimestamp(null);
+                }}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold border ${
+                  lastKnownWellStatus === "unknown"
+                    ? "border-rose-400 bg-rose-500/20 text-rose-200"
+                    : "border-slate-700 bg-slate-900 text-slate-300"
+                }`}
+              >
+                Unknown
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block font-semibold text-slate-300">
+              Timeline Information Source
+            </label>
+            <select
+              value={timelineSource}
+              onChange={(e) => setTimelineSource(e.target.value as TimelineSource)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+            >
+              <option value="bystander_witnessed">Bystander Witnessed Directly</option>
+              <option value="family_reported">Family / Caller Reported</option>
+              <option value="unknown_to_be_confirmed">Unknown — Confirm at Triage</option>
+            </select>
+          </div>
         </div>
       </section>
 
-      {/* 2. Panic-to-Structure Intake & Category Quick Cards */}
+      {/* 2. Panic-to-Structure Intake & All 8 Separated Emergency Categories */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-white">
-              1. Describe What Happened (Voice or Tap)
+              1. Describe Situation or Select Pathway (8 Pathways)
             </h2>
             <p className="text-xs text-slate-400">
-              Speak naturally under stress or tap an emergency card below.
+              Voice recognition is browser/connectivity-dependent; tap or text input always works offline while loaded.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={toggleVoiceInput}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition active:scale-95 ${
-              isListening
-                ? "bg-rose-600 text-white animate-pulse shadow-lg shadow-rose-900/50"
-                : "bg-sky-600 text-white hover:bg-sky-500"
-            }`}
-          >
-            {isListening ? (
-              <>
-                <MicOff className="h-4 w-4" />
-                <span>Listening... Tap to Stop</span>
-              </>
-            ) : (
-              <>
-                <Mic className="h-4 w-4" />
-                <span>Hands-Free Voice Intake</span>
-              </>
+          <div className="flex flex-wrap items-center gap-2">
+            {!embedded && (
+              <button
+                type="button"
+                onClick={handleLoadQuickSample}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+              >
+                Load Stroke Sample
+              </button>
             )}
-          </button>
+            <button
+              type="button"
+              onClick={handleResetEmergency}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-slate-800"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reset
+            </button>
+            <select
+              aria-label="Voice & Speech Language"
+              value={speechLang}
+              onChange={(e) => setSpeechLang(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] font-semibold text-slate-200"
+            >
+              {SPEECH_LANGUAGES.map((lang) => (
+                <option key={lang.code} value={lang.code}>
+                  {lang.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={toggleVoiceInput}
+              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                isListening
+                  ? "bg-rose-600 text-white animate-pulse"
+                  : "bg-sky-600 text-white hover:bg-sky-500"
+              }`}
+            >
+              {isListening ? (
+                <>
+                  <MicOff className="h-4 w-4" />
+                  <span>Stop Voice</span>
+                </>
+              ) : (
+                <>
+                  <Mic className="h-4 w-4" />
+                  <span>Voice Intake</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        {speechUnsupported && (
-          <p className="text-xs text-amber-300">
-            Browser SpeechRecognition unavailable in this window — type or use quick-tap cards below.
+        {speechError && (
+          <p className="text-xs text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded-lg px-3 py-1.5">
+            {speechError}
           </p>
         )}
 
@@ -842,21 +1425,38 @@ export function BystanderApp({
             value={incidentText}
             onChange={(e) => setIncidentText(e.target.value)}
             rows={2}
-            placeholder="e.g., My father suddenly can't lift his left arm and his speech is slurred, started 20 minutes ago..."
+            placeholder="Describe what happened (e.g., Person collapsed, not breathing; or Slurred speech noticed 20m ago)..."
             className="flex-1 rounded-xl border border-slate-700 bg-slate-950/90 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
           />
           <button
             type="button"
             onClick={() => void handleAnalyzeIntake()}
-            disabled={isAnalyzing}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-500 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-lg shadow-amber-950/40 transition hover:bg-amber-400 active:scale-95 disabled:opacity-60"
+            disabled={isAnalyzing || !incidentText.trim()}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-500 px-5 py-3 text-sm font-extrabold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
           >
             <Sparkles className="h-4 w-4" />
-            <span>{isAnalyzing ? "Structuring..." : "Structure & Route"}</span>
+            <span>{isAnalyzing ? "Structuring..." : "Structure & Match"}</span>
           </button>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
+        {pendingConfirmation && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/40 bg-sky-950/35 px-3 py-2 text-xs">
+            <span className="text-sky-100">
+              <strong>Confirm Parsed Context:</strong>{" "}
+              {CLINICAL_PROTOCOLS[pendingConfirmation.category].label} — {pendingConfirmation.summary}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPendingConfirmation(null)}
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
+            >
+              <Check className="h-3 w-3" />
+              Confirm Details
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {CATEGORY_CARDS.map((card) => {
             const Icon = card.icon;
             const active = category === card.category;
@@ -865,14 +1465,14 @@ export function BystanderApp({
                 key={card.category}
                 type="button"
                 onClick={() => void handleSelectCategory(card.category)}
-                className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition active:scale-[0.98] ${
+                className={`flex items-start gap-2 rounded-xl border p-2.5 text-left transition ${
                   active
-                    ? "border-amber-400 bg-amber-500/15 shadow-md shadow-amber-950/30"
+                    ? "border-amber-400 bg-amber-500/15 shadow-md"
                     : `border-slate-800 bg-slate-950/70 ${card.ring}`
                 }`}
               >
                 <div
-                  className={`mt-0.5 rounded-lg p-2 ${
+                  className={`mt-0.5 rounded-lg p-1.5 ${
                     active
                       ? "bg-amber-500 text-slate-950"
                       : "bg-slate-800 text-slate-300"
@@ -884,7 +1484,7 @@ export function BystanderApp({
                   <div className="text-xs font-bold text-white leading-tight">
                     {card.title}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-slate-400 leading-snug">
+                  <div className="mt-0.5 text-[10px] text-slate-400 leading-snug">
                     {card.sub}
                   </div>
                 </div>
@@ -894,12 +1494,12 @@ export function BystanderApp({
         </div>
       </section>
 
-      {/* 3. Calm Step-by-Step Stabilization Coach + Do NOT Do */}
+      {/* 3. Harm-Minimizing Stabilization Guidance + Protocol Governance */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-white">
-              2. Zero-Harm Stabilization Coach: {protocol.label}
+              2. Harm-Minimizing Guidance: {protocol.label}
             </h2>
             <p className="text-xs text-slate-400">{protocol.summaryGuidance}</p>
           </div>
@@ -923,11 +1523,20 @@ export function BystanderApp({
             ) : (
               <VolumeX className="h-4 w-4" />
             )}
-            <span>{readAloudEnabled ? "Voice Coach ON" : "Read Aloud"}</span>
+            <span>{readAloudEnabled ? "Read Aloud ON" : "Read Aloud"}</span>
           </button>
         </div>
 
-        {/* Single Active Step Card (One-Thumb UX) */}
+        {/* Protocol Governance Banner (Distinct from Integrity Hash) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-200">
+          <span>
+            <strong>Governance Status:</strong> {protocol.clinicalDisclaimer}
+          </span>
+          <span className="font-mono text-[10px] text-slate-400">
+            {protocol.governance.protocolVersion} • {protocol.governance.integritySha256}
+          </span>
+        </div>
+
         {currentStep && (
           <div className="rounded-2xl border border-sky-500/35 bg-slate-950/90 p-4 space-y-3">
             <div className="flex items-center justify-between text-xs">
@@ -935,7 +1544,7 @@ export function BystanderApp({
                 Step {currentStep.order} of {protocol.steps.length}
               </span>
               <span className="text-slate-400">
-                {completedActions.length} of {protocol.steps.length} logged for ER
+                {completedActions.length} of {protocol.steps.length} logged for handover
               </span>
             </div>
 
@@ -1002,24 +1611,23 @@ export function BystanderApp({
               <button
                 type="button"
                 onClick={() => void handleMarkStepDone()}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 shadow-md shadow-emerald-950/40 transition hover:bg-emerald-400 active:scale-95"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 transition hover:bg-emerald-400"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 <span>
                   {completedActions.some((a) => a.stepId === currentStep.id)
-                    ? "Logged to ER Brief ✓"
-                    : "Mark Done & Log to ER"}
+                    ? "Logged to Handover ✓"
+                    : "Mark Done & Log"}
                 </span>
               </button>
             </div>
           </div>
         )}
 
-        {/* Interactive Mini-Tools: FAST Check or CPR 110 BPM Metronome */}
         {protocol.interactiveTool === "fast_check" && (
           <div className="rounded-xl border border-amber-500/35 bg-amber-950/20 p-3.5 space-y-2.5">
             <div className="text-xs font-bold uppercase tracking-wider text-amber-300">
-              Interactive F-A-S-T Observation Check (Sent to ER Stroke Team)
+              F-A-S-T Observation Check (Included in Stroke Brief)
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {[
@@ -1073,11 +1681,10 @@ export function BystanderApp({
 
         {protocol.interactiveTool === "cpr_metronome" && <CprMetronome />}
 
-        {/* Prominent Do NOT Do Harm Prevention Callout */}
         <div className="rounded-xl border-2 border-rose-500/60 bg-rose-950/45 p-3.5 space-y-2">
           <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-rose-300">
             <AlertOctagon className="h-4 w-4 text-rose-400" />
-            <span>Do NOT Do (Zero-Harm Guardrails)</span>
+            <span>Do NOT Do (Harm-Minimizing Precautions)</span>
           </div>
           <ul className="space-y-1.5 text-xs text-rose-100">
             {protocol.doNotDo.map((rule) => (
@@ -1090,15 +1697,15 @@ export function BystanderApp({
         </div>
       </section>
 
-      {/* 4. Multimodal Medication & Allergy Scanner */}
+      {/* 4. Medication & Allergy History Capture */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-white">
-              3. Medication &amp; Allergy Scanner
+              3. Medication &amp; Allergy Capture
             </h2>
             <p className="text-xs text-slate-400">
-              Snap/upload a pill strip or tap a sample card to catch fatal blood-thinner or allergy traps.
+              Current: sample cards, chips, custom entry &amp; deterministic history alerts. Photo OCR requires <code className="font-mono">GEMINI_API_KEY</code>.
             </p>
           </div>
           <div>
@@ -1117,26 +1724,62 @@ export function BystanderApp({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isScanningMed}
-              className="inline-flex items-center gap-2 rounded-xl border border-sky-500/50 bg-sky-500/15 px-3.5 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/25 active:scale-95"
+              className="inline-flex items-center gap-2 rounded-xl border border-sky-500/50 bg-sky-500/15 px-3.5 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
             >
               <Upload className="h-4 w-4" />
-              <span>{isScanningMed ? "Scanning..." : "Upload / Snap Med Photo"}</span>
+              <span>
+                {isScanningMed
+                  ? "Reading..."
+                  : aiMode === "gemini"
+                    ? "Upload Photo (Gemini OCR)"
+                    : "Upload Photo (Filename Hint)"}
+              </span>
             </button>
           </div>
         </div>
 
-        {/* Sample Pill-Strip / Medical ID Test Cards */}
+        {/* Custom Medication / Allergy Input + Last Dose Window */}
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={customMedInput}
+            onChange={(e) => setCustomMedInput(e.target.value)}
+            placeholder="Type medication or allergy (e.g., Apixaban, Sulfa allergy)..."
+            className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500"
+          />
+          <select
+            value={customDoseWindow}
+            onChange={(e) => setCustomDoseWindow(e.target.value as LastDoseWindow)}
+            className="rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-200"
+          >
+            {Object.entries(LAST_DOSE_LABELS).map(([k, label]) => (
+              <option key={k} value={k}>
+                Last dose: {label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => void handleAddCustomMedication()}
+            className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-800 border border-slate-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Entry
+          </button>
+        </div>
+
+        {/* Sample Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           {SAMPLE_MEDICATION_CARDS.map((card) => (
             <button
               key={card.id}
               type="button"
               onClick={() => void handleScanSample(card.id)}
-              className="rounded-xl border border-slate-700/80 bg-slate-950/90 p-3 text-left transition hover:border-amber-400/70 active:scale-[0.98]"
+              className="rounded-xl border border-slate-700/80 bg-slate-950/90 p-3 text-left transition hover:border-amber-400/70"
             >
               <div className="flex items-center justify-between gap-2">
                 <Pill className="h-4 w-4 text-amber-400 shrink-0" />
-                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-300">
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
                   {card.badge}
                 </span>
               </div>
@@ -1148,7 +1791,7 @@ export function BystanderApp({
           ))}
         </div>
 
-        {/* Quick Manual Toggle Chips */}
+        {/* Quick Toggle Chips */}
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[11px] font-semibold text-slate-400 mr-1">
             Quick Add:
@@ -1183,13 +1826,50 @@ export function BystanderApp({
           })}
         </div>
 
+        {/* Logged Medications List with Confirmation Toggle */}
+        {medications.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {medications.map((m) => (
+              <div
+                key={m.id}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+              >
+                <span className="font-semibold text-white">{m.name}</span>
+                {m.lastDoseWindow && (
+                  <span className="text-[10px] text-slate-400">
+                    ({LAST_DOSE_LABELS[m.lastDoseWindow]})
+                  </span>
+                )}
+                {!m.confirmedByUser ? (
+                  <button
+                    type="button"
+                    onClick={() => handleConfirmMedicationItem(m.id)}
+                    className="rounded bg-sky-600/30 border border-sky-500/50 px-1.5 py-0.5 text-[10px] font-bold text-sky-200 hover:bg-sky-600/50"
+                  >
+                    Confirm
+                  </button>
+                ) : (
+                  <span className="text-[10px] font-semibold text-emerald-400">
+                    Confirmed
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {scanStatusText && (
           <div className="text-[11px] text-slate-300 bg-slate-950/80 rounded-lg px-3 py-1.5 border border-slate-800">
             {scanStatusText}
           </div>
         )}
 
-        {/* Deterministic Clinical Hazard Alerts */}
+        {medConflictNote && (
+          <div className="rounded-lg border border-amber-500 bg-amber-950/50 px-3 py-2 text-xs text-amber-200">
+            <strong>Conflicting Medication Details Preserved:</strong> {medConflictNote}
+          </div>
+        )}
+
         {hazards.length > 0 && (
           <div className="space-y-2">
             {hazards.map((hazard) => (
@@ -1211,7 +1891,7 @@ export function BystanderApp({
                     </div>
                     <p className="text-xs opacity-90">{hazard.detail}</p>
                     <p className="text-[11px] font-semibold text-amber-200">
-                      ER Flag: {hazard.erActionRequired}
+                      Clinician Review Request: {hazard.erActionRequired}
                     </p>
                   </div>
                 </div>
@@ -1221,24 +1901,56 @@ export function BystanderApp({
         )}
       </section>
 
-      {/* 5. Capability-Aware Hospital Routing Engine */}
+      {/* 5. Capability-Aware Facility Matching (Simulated Data) */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold text-white">
-              4. Capability-Aware Hospital Routing
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-white">
+                4. Capability-Aware Facility Matching
+              </h2>
+              <span className="rounded bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                SIMULATED DATA
+              </span>
+            </div>
             <p className="text-xs text-slate-400">
-              Required for {protocol.shortLabel}:{" "}
+              Required criteria:{" "}
               {protocol.requiredCapabilities
                 .map((c) => CAPABILITY_LABELS[c])
                 .join(" + ")}
             </p>
           </div>
-          <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300">
-            <MapPin className="h-3 w-3 text-sky-400" />
-            {location.label}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Simulated Location Corridor"
+              onChange={(e) => handleSelectSimulatedLocation(e.target.value)}
+              defaultValue="oakridge"
+              className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200"
+            >
+              {SIMULATED_LOCATION_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  Area: {p.label.split(" (")[0]}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleRequestGps}
+              className="inline-flex items-center gap-1 rounded-full border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25"
+            >
+              <LocateFixed className="h-3 w-3" />
+              Use Live GPS
+            </button>
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300">
+              <MapPin className="h-3 w-3 text-sky-400" />
+              {location.label}
+            </span>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-amber-500/35 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
+          {routing.dataNotice}
+          {gpsNotice ? ` • ${gpsNotice}` : ""}
         </div>
 
         <RoutingMap
@@ -1247,12 +1959,17 @@ export function BystanderApp({
           onSelectHospital={(ev) => setLockedHospitalId(ev.hospital.id)}
         />
 
-        {/* Bypassed vs Recommended Contrast Cards */}
+        {routing.noSuitableHospitalGuidance && (
+          <div className="rounded-xl border-2 border-rose-500 bg-rose-950/70 p-3.5 text-xs text-rose-100">
+            <strong>No Suitable Simulated Facility Available:</strong>{" "}
+            {routing.noSuitableHospitalGuidance}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {/* Bypassed Closer Clinics */}
           <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-3.5 space-y-2">
             <div className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
-              Bypassed Closer Facilities (Avoid Turn-Away Delay)
+              Excluded Closer Facilities (Simulated Demo)
             </div>
             {routing.bypassedCloser.map((ev) => (
               <div
@@ -1264,25 +1981,24 @@ export function BystanderApp({
                     {ev.hospital.shortName}
                   </span>
                   <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-300">
-                    {ev.etaMinutes} min • BYPASSED
+                    ~{ev.etaMinutes}m (Sim) • EXCLUDED
                   </span>
                 </div>
                 <p className="text-[11px] text-amber-200/90">
-                  Reason: {ev.bypassReasons.join(" • ")}
+                  {ev.bypassReasons.join(" • ")}
                 </p>
               </div>
             ))}
           </div>
 
-          {/* Recommended Capable Facility */}
           {selectedHospital && (
             <div className="rounded-xl border-2 border-emerald-500/70 bg-emerald-950/30 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
-                  Recommended Capable Hospital
+                  Simulated Capable Match
                 </span>
                 <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-[11px] font-extrabold text-slate-950">
-                  {selectedHospital.etaMinutes} min ETA
+                  ~{selectedHospital.etaMinutes} min (Sim)
                 </span>
               </div>
 
@@ -1293,10 +2009,26 @@ export function BystanderApp({
                 <div className="text-[11px] text-slate-300">
                   {selectedHospital.hospital.address} • {selectedHospital.distanceKm} km •{" "}
                   <strong className="text-emerald-300">
-                    {selectedHospital.hospital.icuBedsAvailable} ICU beds available
+                    {selectedHospital.hospital.icuBedsAvailable} simulated ICU beds
                   </strong>
                 </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  Capability fixture verified:{" "}
+                  {new Date(selectedHospital.hospital.lastVerifiedAt).toLocaleString()}
+                </div>
               </div>
+
+              {selectedHospital.tieBreakerNote && (
+                <div className="rounded-md bg-slate-900/90 border border-slate-700 px-2.5 py-1 text-[10px] text-sky-200">
+                  {selectedHospital.tieBreakerNote}
+                </div>
+              )}
+
+              {selectedHospital.cautions.length > 0 && (
+                <div className="rounded-md bg-amber-950/50 border border-amber-500/40 px-2.5 py-1 text-[10px] text-amber-200">
+                  Caution: {selectedHospital.cautions.join(" ")}
+                </div>
+              )}
 
               <div className="flex flex-wrap gap-1.5">
                 {selectedHospital.matchedCapabilities.map((cap) => (
@@ -1309,128 +2041,207 @@ export function BystanderApp({
                 ))}
               </div>
 
-              {/* Alternate capable selector if multiple */}
-              {routing.allEvaluated.filter((h) => h.status !== "BYPASSED").length > 1 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <span className="text-[10px] text-slate-400">Capable options:</span>
-                  {routing.allEvaluated
-                    .filter((h) => h.status !== "BYPASSED")
-                    .map((alt) => (
-                      <button
-                        key={alt.hospital.id}
-                        type="button"
-                        onClick={() => setLockedHospitalId(alt.hospital.id)}
-                        className={`rounded-md px-2 py-1 text-[10px] font-semibold border ${
-                          selectedHospital.hospital.id === alt.hospital.id
-                            ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
-                            : "border-slate-700 bg-slate-900 text-slate-300"
-                        }`}
-                      >
-                        {alt.hospital.shortName} ({alt.etaMinutes}m)
-                      </button>
-                    ))}
-                </div>
-              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                {externalMapsUrl && (
+                  <a
+                    href={externalMapsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25"
+                  >
+                    <Compass className="h-3 w-3" />
+                    <span>Open External Maps Directions</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+
+                {routing.allEvaluated.filter((h) => h.status !== "BYPASSED").length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {routing.allEvaluated
+                      .filter((h) => h.status !== "BYPASSED")
+                      .map((alt) => (
+                        <button
+                          key={alt.hospital.id}
+                          type="button"
+                          onClick={() => {
+                            if (activeHandover) {
+                              void handleRerouteToAlternate(alt);
+                            } else {
+                              setLockedHospitalId(alt.hospital.id);
+                            }
+                          }}
+                          className={`rounded-md px-2 py-1 text-[10px] font-semibold border ${
+                            selectedHospital.hospital.id === alt.hospital.id
+                              ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
+                              : "border-slate-700 bg-slate-900 text-slate-300"
+                          }`}
+                        >
+                          {activeHandover && selectedHospital.hospital.id !== alt.hospital.id
+                            ? `Reroute: ${alt.hospital.shortName}`
+                            : `${alt.hospital.shortName} (~${alt.etaMinutes}m)`}
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>
       </section>
 
-      {/* 6. One-Tap ER Pre-Arrival Handover Transmission */}
+      {/* 6. Condition-Specific Handover Transmission, Sync & Conflict Reconciliation */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <FileText className="h-5 w-5 text-amber-400" />
             <div>
               <h2 className="text-base font-bold text-white">
-                5. ER Pre-Arrival Handover (ATMIST Brief)
+                5. {previewConditionHandover.templateLabel} ({previewConditionHandover.templateType})
               </h2>
               <p className="text-xs text-slate-400">
-                Pushes structured timeline, hazard flags, and checklist live to {selectedHospital?.hospital.shortName}.
+                Condition-specific handover view • Transmitted over HTTPS, pushed to ER via SSE.
               </p>
             </div>
           </div>
-          <span className="text-xs font-semibold text-slate-300">
-            {completedActions.length} actions • {medications.length} meds • {hazards.length} flags
+
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold border ${
+              syncState === "synced"
+                ? "border-emerald-500/50 bg-emerald-950/50 text-emerald-300"
+                : syncState === "conflict"
+                  ? "border-rose-500 bg-rose-950/60 text-rose-200"
+                  : syncState === "offline_pending"
+                    ? "border-amber-500 bg-amber-950/50 text-amber-200"
+                    : "border-slate-700 bg-slate-950 text-slate-400"
+            }`}
+          >
+            {syncState === "offline_pending" && <WifiOff className="h-3 w-3" />}
+            {syncState === "synced"
+              ? `Synced (v${activeHandover?.version ?? 1})`
+              : syncState === "conflict"
+                ? "Version Conflict — Reconcile Required"
+                : syncState === "offline_pending"
+                  ? "Offline — Pending Sync"
+                  : "Draft (Not Transmitted)"}
           </span>
         </div>
 
-        {/* Compact ATMIST Summary Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl border border-slate-800 bg-slate-950/90 p-3 text-xs">
-          <div>
-            <span className="text-slate-400">A / T (Patient &amp; Onset): </span>
-            <span className="font-semibold text-white">
-              {patientSummary} • {elapsedMinutes} min ago
-            </span>
-          </div>
-          <div>
-            <span className="text-slate-400">M (Category): </span>
-            <span className="font-semibold text-amber-300">{protocol.label}</span>
-          </div>
-          <div>
-            <span className="text-slate-400">I / S (Symptoms): </span>
-            <span className="font-semibold text-slate-200">
-              {symptoms.slice(0, 3).join(", ") || protocol.label}
-            </span>
-          </div>
-          <div>
-            <span className="text-slate-400">Destination: </span>
-            <span className="font-semibold text-emerald-300">
-              {selectedHospital?.hospital.shortName} (ETA {selectedHospital?.etaMinutes}m)
-            </span>
-          </div>
+          {previewConditionHandover.sections.map((sec) => (
+            <div key={sec.heading}>
+              <span className="text-slate-400">{sec.heading}: </span>
+              <span className="font-semibold text-slate-100">{sec.value}</span>
+            </div>
+          ))}
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleTransmitHandover()}
-          disabled={isTransmitting || !selectedHospital}
-          className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-amber-500 to-rose-500 px-6 py-4 text-base font-extrabold text-slate-950 shadow-xl shadow-rose-950/40 transition hover:brightness-110 active:scale-[0.99] disabled:opacity-60"
-        >
-          <Ambulance className="h-5 w-5" />
-          <span>
-            {isTransmitting
-              ? "Transmitting Live Brief..."
-              : activeHandover
-                ? "Re-Transmit Updated Brief to ER"
-                : `Transmit Pre-Arrival Brief to ${selectedHospital?.hospital.shortName ?? "ER"}`}
-          </span>
-          <Send className="h-4 w-4" />
-        </button>
+        {syncState === "conflict" && conflictRecord && (
+          <div className="rounded-xl border-2 border-rose-500 bg-rose-950/60 p-3.5 space-y-2 text-xs text-rose-100">
+            <div className="font-bold">
+              Sync Conflict Detected: Server is at v{conflictRecord.version} (Status:{" "}
+              {conflictRecord.status}).
+            </div>
+            <p>
+              To protect newer hospital updates, your offline change was NOT silently overwritten. Review and merge cleanly:
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleReconcileConflict()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-extrabold text-rose-950"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Reconcile &amp; Reapply onto Server v{conflictRecord.version}
+            </button>
+          </div>
+        )}
 
-        {/* Live ER Handover Status Confirmation */}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => void handleTransmitHandover()}
+            disabled={isTransmitting || !selectedHospital}
+            className="flex-1 flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-amber-500 to-rose-500 px-6 py-4 text-sm sm:text-base font-extrabold text-slate-950 shadow-xl transition hover:brightness-110 disabled:opacity-50"
+          >
+            <Ambulance className="h-5 w-5" />
+            <span>
+              {isTransmitting
+                ? "Transmitting Brief..."
+                : activeHandover
+                  ? `Re-Transmit New Brief to ${selectedHospital?.hospital.shortName ?? "Hospital"}`
+                  : `Transmit ${previewConditionHandover.templateType} Brief to ${selectedHospital?.hospital.shortName ?? "Hospital"}`}
+            </span>
+            <Send className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyBriefText()}
+            className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-700 bg-slate-950 px-4 py-3 text-xs font-bold text-slate-200 hover:bg-slate-800"
+            title="Copy structured handover summary for offline sharing or display at ER desk"
+          >
+            {copiedBrief ? (
+              <Check className="h-4 w-4 text-emerald-400" />
+            ) : (
+              <Copy className="h-4 w-4 text-sky-400" />
+            )}
+            <span>{copiedBrief ? "Copied!" : "Copy Brief"}</span>
+          </button>
+
+          {activeHandover && activeHandover.status !== "cancelled" && (
+            <button
+              type="button"
+              onClick={() => void handleCancelHandover()}
+              className="inline-flex items-center gap-1.5 rounded-2xl border border-rose-500/60 bg-rose-950/50 px-4 py-3 text-xs font-bold text-rose-200 hover:bg-rose-900/60"
+            >
+              <XCircle className="h-4 w-4" />
+              Cancel Handover
+            </button>
+          )}
+        </div>
+
         {activeHandover && (
           <div
             className={`rounded-xl border-2 p-4 transition-all ${
-              activeHandover.status === "transmitted"
-                ? "border-sky-500/60 bg-sky-950/40"
-                : "border-emerald-500 bg-emerald-950/50"
+              activeHandover.status === "cancelled"
+                ? "border-rose-500/70 bg-rose-950/50"
+                : activeHandover.status === "transmitted" ||
+                    activeHandover.status === "rerouted"
+                  ? "border-sky-500/60 bg-sky-950/40"
+                  : "border-emerald-500 bg-emerald-950/50"
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                {activeHandover.status === "transmitted" ? (
-                  <ArrowRight className="h-5 w-5 text-sky-400 animate-pulse" />
+                {activeHandover.status === "cancelled" ? (
+                  <XCircle className="h-5 w-5 text-rose-400" />
+                ) : activeHandover.status === "transmitted" ||
+                  activeHandover.status === "rerouted" ? (
+                  <ArrowRight className="h-5 w-5 text-sky-400" />
                 ) : (
                   <ShieldCheck className="h-5 w-5 text-emerald-400" />
                 )}
                 <div>
                   <div className="text-sm font-extrabold text-white">
-                    {activeHandover.status === "transmitted"
-                      ? `Transmitted Live to ${activeHandover.selectedHospitalName}`
-                      : `Acknowledged by ${activeHandover.selectedHospitalName}${
-                          activeHandover.erAssignedBay
-                            ? ` — ${activeHandover.erAssignedBay} Prepped`
-                            : ""
-                        }`}
+                    {activeHandover.status === "cancelled"
+                      ? `Handover Cancelled (${activeHandover.cancellationReason || "Revoked"})`
+                      : activeHandover.status === "transmitted"
+                        ? `Transmitted to ${activeHandover.selectedHospitalName} (v${activeHandover.version})`
+                        : activeHandover.status === "rerouted"
+                          ? `Rerouted to ${activeHandover.selectedHospitalName} (Prior hospital access revoked)`
+                          : `Confirmed by ${activeHandover.selectedHospitalName}${
+                              activeHandover.erAssignedBay
+                                ? ` — ${activeHandover.erAssignedBay} Prepped`
+                                : ""
+                            }`}
                   </div>
                   <div className="text-xs text-slate-300">
-                    Brief ID: <code className="font-mono">{activeHandover.id}</code>
+                    Case ID: <code className="font-mono">{activeHandover.id}</code> • v
+                    {activeHandover.version}
                     {activeHandover.erSpecialistTeamAlerted
                       ? ` • Team Alerted: ${activeHandover.erSpecialistTeamAlerted}`
                       : activeHandover.erAssignedBay
                         ? ` • Bay Assigned: ${activeHandover.erAssignedBay}`
-                        : " • Waiting for ER bay assignment..."}
+                        : " • Awaiting ER acknowledgement"}
                   </div>
                 </div>
               </div>
@@ -1441,6 +2252,11 @@ export function BystanderApp({
           </div>
         )}
       </section>
+
+      {/* Reference-only Hospital Directory Info */}
+      <div className="text-[11px] text-slate-500 text-center">
+        Simulated demonstration registry contains {HOSPITAL_REGISTRY.length} test facilities. Always escalate life-threatening emergencies via 112.
+      </div>
     </div>
   );
 }
